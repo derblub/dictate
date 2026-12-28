@@ -1,0 +1,76 @@
+# dictate-actions as a systemd user unit: the text actions on the selection and the palette's questions (started by
+# dictate-actions.socket). It has network access: it reads actions.toml, ai.toml and a few keys of dictate.toml and
+# palette.toml in ~/.config/dictate (or their sections in config.toml, as long as a file is missing) and the API key file
+# named there, and talks to the AI provider over TCP. Which options were measured and why each one is in or out:
+# docs/systemd-hardening.md in the repository,
+# https://github.com/derblub/dictate/blob/main/docs/systemd-hardening.md
+
+[Unit]
+Description=dictate - text actions on the selection (dictate-actions)
+Requires=dictate-actions.socket
+After=dictate-actions.socket
+
+[Service]
+Type=simple
+ExecStart=%h/.cargo/bin/dictate-actions serve
+Restart=on-failure
+RestartSec=2
+
+# Hardening. The program starts no other program and writes no file: it reads its configuration and the key file
+# (the home directory is read-only), answers on the socket that systemd passes and connects to the provider (AF_INET,
+# AF_INET6; AF_UNIX for the socket and for name lookups through systemd-resolved). Everything else is closed, and as it
+# has no children, every option that needs a namespace of its own can be on.
+NoNewPrivileges=yes
+UMask=0077
+LockPersonality=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateUsers=yes
+PrivateDevices=yes
+PrivateIPC=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+KeyringMode=private
+RestrictRealtime=yes
+MemoryDenyWriteExecute=yes
+# /run is empty but for what looking up names needs: the folders that /etc/resolv.conf may lead to (systemd-resolved, NetworkManager,
+# resolvconf) and Avahi for names ending in .local. A "-" ignores a folder that this system does not have.
+TemporaryFileSystem=/run:ro
+BindReadOnlyPaths=-/run/systemd/resolve
+BindReadOnlyPaths=-/run/NetworkManager
+BindReadOnlyPaths=-/run/resolvconf
+BindReadOnlyPaths=-/run/avahi-daemon
+# Drives that the desktop has mounted: a key file or a folder of projects may be there
+BindReadOnlyPaths=-/run/media
+# The program needs nothing in the runtime directory, its own socket comes as descriptor 3. So the API key file must lie outside of it.
+# Abstract sockets (for example @/tmp/.X11-unix/X0) are not paths; see docs/systemd-hardening.md.
+InaccessiblePaths=-%t
+# Input devices that this program does not use
+InaccessiblePaths=-/dev/uinput
+InaccessiblePaths=-/dev/input
+# The state folder of the daemon and the overlay holds the dictation history (history.jsonl): the program has no business
+# there (review of block 10b-1, F3). The "-" ignores a folder that does not exist; one that is created after the service
+# started stays visible until it restarts (docs/systemd-hardening.md).
+InaccessiblePaths=-%S/dictate
+# Limits: at most 16 connections at a time, each with its thread, a watch thread and a writer of the streamed lines
+# during a call and a thread for the name lookup, plus the thread that clears an expired selection; a request line is at
+# most 1 MiB, a reply at most a few MiB
+TasksMax=128
+MemoryMax=256M
+# A crash must not leave a core dump with the selection, an answer or the key
+LimitCORE=0
+CapabilityBoundingSet=
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM

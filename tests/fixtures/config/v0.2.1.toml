@@ -1,0 +1,24 @@
+language = "auto"
+threads = 8
+blocklist = ["thanks for watching"]
+
+[features]
+pause_media = false
+history = true
+
+[history]
+retention_days = 3
+
+[typing]
+delay_ms = 4
+output = "type"
+keyboard_only_app_ids = ["org.example.Editor"]
+
+[ai]
+provider = "ollama"
+endpoint = "http://127.0.0.1:11434"
+model = "qwen2.5:7b-instruct"
+
+[palette]
+enabled = false
+project_roots = ["~/src", "~/work"]

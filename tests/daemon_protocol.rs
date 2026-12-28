@@ -191,6 +191,35 @@ fn start_during_finalizing_restarts_after_final() {
     h.cmd("cancel");
 }
 
+/// Review of PR 110, finding 3: the overlay stops a start that went out before the palette opened, with a plain `stop`
+/// behind it. At the daemon that start waits as `pending_start` while the recording is finalizing; the `stop` takes it
+/// back, and the end of the finalizing then neither starts nor loads a recording
+#[test]
+fn a_stop_during_finalizing_takes_back_the_start_that_waits() {
+    let ctl = std::sync::Arc::new(Ctl::default());
+    ctl.finish_delay_ms.store(600, Ordering::SeqCst);
+    let h = Harness::start_with(quick_cfg(), ctl);
+    h.wait_state("idle");
+    let mut s = h.subscribe();
+    h.cmd("start");
+    assert_eq!(h.cmd("stop"), r#"{"ok":true,"state":"finalizing"}"#);
+    // the next recording is asked for while the last one finalizes (it waits), and a stop follows
+    h.cmd("start");
+    assert_eq!(h.cmd("stop"), r#"{"ok":true,"state":"finalizing"}"#, "the stop never starts");
+    s.until(is_final);
+    h.wait_state("idle");
+    // nothing starts later: give the daemon the time that a revived start would need
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(h.state(), "idle");
+    // a start that was not taken back still runs (the control of the test)
+    h.cmd("start");
+    h.cmd("stop");
+    h.cmd("start");
+    s.until(is_final);
+    h.wait_state("listening");
+    h.cmd("cancel");
+}
+
 #[test]
 fn multiple_subscribers_get_the_same_events() {
     let h = Harness::start(quick_cfg());
@@ -376,7 +405,7 @@ fn bad_requests_get_errors() {
 
 #[test]
 fn single_instance_stale_socket_and_cleanup() {
-    use dictate::daemon::{run_at, Deps};
+    use dictate::daemon::run_at;
     let mut h = Harness::start(quick_cfg());
     h.wait_state("idle");
     let meta = std::fs::metadata(&h.sock).unwrap();
@@ -384,16 +413,8 @@ fn single_instance_stale_socket_and_cleanup() {
     let dir_mode = std::fs::metadata(h.sock.parent().unwrap()).unwrap().permissions().mode() & 0o777;
     assert_eq!(dir_mode, 0o700);
     // zweite Instanz mit demselben Socket scheitert
-    let ctl = std::sync::Arc::new(Ctl::default());
-    let deps = Deps {
-        backend: std::sync::Arc::new(MockBackend(ctl.clone())),
-        audio: std::sync::Arc::new(MockAudio(ctl)),
-        history: temp_dir().join("history.jsonl"),
-        act_ttl: dictate::actions::store::TTL,
-        palette_env: None,
-        diagnose: dictate::diagnose::service::DiagDeps::unavailable(),
-        client_uid: dictate::protocol::peer::own_uid(),
-    };
+    let state = temp_dir();
+    let deps = mock_deps(&state, dictate::protocol::peer::own_uid());
     let err = run_at(quick_cfg(), &h.sock, deps, false).unwrap_err();
     assert!(err.to_string().contains("already running"), "{err}");
     // der erste läuft weiter
@@ -407,16 +428,8 @@ fn single_instance_stale_socket_and_cleanup() {
     let sock = dir.join("control.sock");
     drop(std::os::unix::net::UnixListener::bind(&sock).unwrap());
     assert!(sock.exists());
-    let ctl = std::sync::Arc::new(Ctl::default());
-    let deps = Deps {
-        backend: std::sync::Arc::new(MockBackend(ctl.clone())),
-        audio: std::sync::Arc::new(MockAudio(ctl)),
-        history: temp_dir().join("history.jsonl"),
-        act_ttl: dictate::actions::store::TTL,
-        palette_env: None,
-        diagnose: dictate::diagnose::service::DiagDeps::unavailable(),
-        client_uid: dictate::protocol::peer::own_uid(),
-    };
+    let state = temp_dir();
+    let deps = mock_deps(&state, dictate::protocol::peer::own_uid());
     let s2 = sock.clone();
     let t = std::thread::spawn(move || run_at(quick_cfg(), &s2, deps, false));
     let t0 = Instant::now();
@@ -428,35 +441,27 @@ fn single_instance_stale_socket_and_cleanup() {
     assert!(raw_cmd(&sock, "status").contains(r#""ok":true"#));
     raw_cmd(&sock, "shutdown");
     t.join().unwrap().unwrap();
-    let _ = std::fs::remove_dir_all(dir);
+    // `dir` and `state` go with their guards
 }
 
 #[test]
 fn a_file_at_the_socket_path_is_never_removed() {
     // only a stale socket is replaced; a file or a link there is an error and stays (review of block 8, N2)
-    use dictate::daemon::{run_at, Deps};
+    use dictate::daemon::run_at;
     let dir = temp_dir();
     let file = dir.join("control.sock");
     std::fs::write(&file, "data").unwrap();
     let link = dir.join("link.sock");
     std::os::unix::fs::symlink(&file, &link).unwrap();
     for path in [&file, &link] {
-        let ctl = std::sync::Arc::new(Ctl::default());
-        let deps = Deps {
-            backend: std::sync::Arc::new(MockBackend(ctl.clone())),
-            audio: std::sync::Arc::new(MockAudio(ctl)),
-            history: temp_dir().join("history.jsonl"),
-            act_ttl: dictate::actions::store::TTL,
-            palette_env: None,
-            diagnose: dictate::diagnose::service::DiagDeps::unavailable(),
-            client_uid: dictate::protocol::peer::own_uid(),
-        };
+        let state = temp_dir();
+        let deps = mock_deps(&state, dictate::protocol::peer::own_uid());
         let err = run_at(quick_cfg(), path, deps, false).unwrap_err();
         assert!(err.to_string().contains("is not a socket"), "{err}");
     }
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "data");
     assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
-    let _ = std::fs::remove_dir_all(dir);
+    // `dir` goes with its guard
 }
 
 /// Mock dependencies of a daemon started with `run_at`, serving clients of `client_uid`.
@@ -466,9 +471,6 @@ fn mock_deps(dir: &std::path::Path, client_uid: u32) -> dictate::daemon::Deps {
         backend: std::sync::Arc::new(MockBackend(ctl.clone())),
         audio: std::sync::Arc::new(MockAudio(ctl)),
         history: dir.join("history.jsonl"),
-        act_ttl: dictate::actions::store::TTL,
-        palette_env: None,
-        diagnose: dictate::diagnose::service::DiagDeps::unavailable(),
         client_uid,
     }
 }
@@ -489,9 +491,8 @@ fn a_client_of_another_user_is_refused() {
         std::thread::sleep(Duration::from_millis(10));
     }
     // `shutdown` is refused like every request: the daemon keeps running
-    let refused = format!(r#"{{"error":"{}","ok":false}}"#, dictate::protocol::peer::REFUSED);
-    assert_eq!(raw_cmd(&sock, "shutdown"), refused);
-    assert_eq!(raw_cmd(&sock, "status"), refused);
+    assert_refused(&sock, "shutdown");
+    assert_refused(&sock, "status");
     std::thread::sleep(Duration::from_millis(100));
     assert!(!t.is_finished(), "a refused shutdown must not stop the daemon");
     // the signal handler is in place: the refusals above come from the acceptor, which starts after it
@@ -499,13 +500,28 @@ fn a_client_of_another_user_is_refused() {
     assert_eq!(unsafe { libc::kill(libc::getpid(), libc::SIGTERM) }, 0);
     t.join().unwrap().unwrap();
     assert!(!sock.exists(), "socket removed");
-    let _ = std::fs::remove_dir_all(dir);
+    // `dir` goes with its guard
+}
+
+/// One request of a client that the daemon refuses. The daemon writes its refusal at once and closes the connection
+/// without reading the request, which can happen before the request is written: the write then fails with
+/// `BrokenPipe`, and the client (`Conn::send`) still reads the refusal queued before the close. Every run ends with
+/// exactly the refusal; a write or read error, or a normal answer, fails the test.
+fn assert_refused(sock: &std::path::Path, cmd: &str) {
+    use dictate::protocol::client::Conn;
+    let mut c = Conn::open(sock).unwrap().expect("a daemon listens");
+    c.send(&serde_json::json!({ "cmd": cmd }).to_string()).unwrap_or_else(|e| panic!("{cmd}: sending failed with {e:#}"));
+    let r = match c.reply(Instant::now() + Duration::from_secs(5), &mut |_, _| Ok(())) {
+        Ok(r) => r,
+        Err(e) => panic!("{cmd}: no refusal but {}", e.message()),
+    };
+    assert_eq!(r.v, serde_json::json!({"ok": false, "error": dictate::protocol::peer::REFUSED}), "{cmd}");
 }
 
 /// The daemon binds its socket only in a directory that this user owns and nobody else may enter (review of block 9a,
 /// S2): a socket path in a directory of another user is an error, and nothing is left there. As a normal user that
 /// directory is `/tmp` (root's, open to all); as root (CI containers) a private test directory handed to `nobody`, so
-/// the owner alone decides.
+/// the owner alone decides. The owner check alone, on any machine: `dictate_socket::tests::a_socket_directory_is_private_or_not_used`.
 #[test]
 fn a_socket_directory_of_another_user_is_not_used() {
     let own = (dictate::protocol::peer::own_uid() == 0).then(|| {
@@ -513,17 +529,30 @@ fn a_socket_directory_of_another_user_is_not_used() {
         std::os::unix::fs::chown(&d, Some(65534), Some(65534)).unwrap();
         d
     });
-    let dir = own.clone().unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
+    let dir = own.as_ref().map(|d| d.to_path_buf()).unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
     let sock = dir.join(format!("dictate-foreign-{}.sock", std::process::id()));
     let state = temp_dir();
-    let err = dictate::daemon::run_at(quick_cfg(), &sock, mock_deps(&state, dictate::protocol::peer::own_uid()), false).unwrap_err();
+    // in a thread with a time limit: should the check ever go, the daemon would bind there and serve instead of
+    // returning, and the test must fail rather than hang the CI job (review of block 9a, Q1)
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (s2, deps) = (sock.clone(), mock_deps(&state, dictate::protocol::peer::own_uid()));
+    std::thread::spawn(move || {
+        let _ = tx.send(dictate::daemon::run_at(quick_cfg(), &s2, deps, false));
+    });
+    let err = match rx.recv_timeout(Duration::from_secs(10)) {
+        Ok(r) => r.unwrap_err(),
+        Err(_) => {
+            // the daemon thread keeps serving until the test binary ends: take its socket and lock file away first, so a
+            // failed run leaves nothing in the shared directory (review of block 9b-1, N1)
+            let _ = std::fs::remove_file(&sock);
+            let _ = std::fs::remove_file(sock.with_extension("lock"));
+            panic!("the daemon started in {} instead of refusing the directory", dir.display())
+        }
+    };
     assert_eq!(err.to_string(), format!("{} must be a directory owned by you with mode 0700 (it is not used)", dir.display()));
     assert!(std::fs::symlink_metadata(&sock).is_err(), "no socket left behind");
     assert!(std::fs::symlink_metadata(sock.with_extension("lock")).is_err(), "no lock file left behind");
-    let _ = std::fs::remove_dir_all(state);
-    if let Some(d) = own {
-        let _ = std::fs::remove_dir_all(d);
-    }
+    // `state` and `own` go with their guards
 }
 
 #[test]
@@ -675,4 +704,19 @@ fn history_requests_over_the_socket_validate_their_fields() {
     for line in [r#"{"cmd":"history","query":"x","limit":3}"#, r#"{"cmd":"history","query":"   "}"#, r#"{"cmd":"history","query":null}"#] {
         assert_eq!(h.req(line), serde_json::json!({"ok": true, "entries": []}), "{line}");
     }
+}
+
+#[test]
+fn regression_toggle_twice_during_finish() {
+    let ctl = std::sync::Arc::new(Ctl::default());
+    ctl.finish_delay_ms.store(600, Ordering::SeqCst);
+    let h = Harness::start_with(quick_cfg(), ctl);
+    h.wait_state("idle");
+    let mut s = h.subscribe();
+    h.cmd("start");
+    h.cmd("stop");
+    h.cmd("toggle");
+    h.cmd("toggle");
+    s.until(is_final);
+    h.wait_state("idle");
 }

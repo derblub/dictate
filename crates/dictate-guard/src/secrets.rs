@@ -577,6 +577,10 @@ impl Scanner<'_> {
             let run = &self.b[i..end];
             if let Some(p) = PREFIXES.iter().find(|p| p.matches(run)) {
                 self.hit(p.kind, i, end);
+            } else if let Some(e) = self.google_auth_key(i, end) {
+                self.hit(Kind::GoogleApiKey, i, e);
+                i = e;
+                continue;
             } else if self.log {
                 if let Some(p) = LOG_PREFIXES.iter().find(|p| p.matches(run)) {
                     self.hit(p.kind, i, end);
@@ -588,6 +592,27 @@ impl Scanner<'_> {
             }
             i = end;
         }
+    }
+
+    /// Authorization key of Google, `AQ.` and an opaque rest (the run `run_start..run_end` is `AQ`): the end of the key. Google
+    /// documents no length; its own checker takes 20 characters and more. One part of the rest has small and capital letters and
+    /// digits and is no word with a number, so file names and hashes behind `AQ.` are none.
+    fn google_auth_key(&self, run_start: usize, run_end_at: usize) -> Option<usize> {
+        let b = self.b;
+        if &b[run_start..run_end_at] != b"AQ" || b.get(run_end_at) != Some(&b'.') || (run_start > 0 && is_key(b[run_start - 1])) {
+            return None;
+        }
+        let (start, mut end) = (run_end_at + 1, run_end(b, run_end_at + 1, is_key));
+        while end > start && b[end - 1] == b'.' {
+            end -= 1; // the end of a sentence
+        }
+        let random = |part: &[u8]| {
+            let number = part.iter().position(|c| !c.is_ascii_alphabetic()).map_or(&[][..], |at| &part[at..]);
+            part.len() >= 10
+                && !number.iter().all(u8::is_ascii_digit)
+                && [u8::is_ascii_lowercase, u8::is_ascii_uppercase, u8::is_ascii_digit].iter().all(|class| part.iter().any(class))
+        };
+        (end - start >= 20 && b[start..end].split(|c| matches!(c, b'-' | b'_' | b'.')).any(random)).then_some(end)
     }
 
     /// SendGrid `SG.<22 Zeichen>.<43 Zeichen>` (der Lauf `run_start..run_end` ist `SG`); Ende des Schlüssels
@@ -1971,6 +1996,10 @@ mod tests {
             (format!("ASIA{}", rnd(16, 17).to_uppercase()), &["aws_access_key"]),
             (format!("SLACK_BOT=xoxb-{}-{}-{}", "1234567890", "9876543210", rnd(24, 18)), &["slack_token"]),
             (format!("https://maps.googleapis.com/maps/api/js?key=AIza{}", rnd(35, 19)), &["google_api_key"]),
+            // the authorization keys that Google gives out since May 2026
+            (format!("AQ.{}", rnd(50, 60)), &["google_api_key"]),
+            (format!("Mein Schlüssel ist AQ.{}_{}-{}.", rnd(20, 61), rnd(18, 62), rnd(10, 63)), &["google_api_key"]),
+            (format!("curl -H 'x-goog-api-key: AQ.{}'", rnd(50, 64)), &["google_api_key"]),
             (format!("Stripe::api_key = sk_live_{}", rnd(24, 20)), &["stripe_key"]),
             (format!("//registry.npmjs.org/:_authToken=npm_{}", rnd(36, 21)), &["api_token"]),
             (format!("HF_TOKEN hf_{}", rnd(34, 22)), &["api_token"]),
@@ -2094,6 +2123,10 @@ pub fn rewrite_as(cfg: &AiCfg, model: &str, mode: &str, text: &str, cancel: Opti
             ("AWS example AKIAIOSFODNN7EXAMPLE".into(), &[]),
             (format!("sk-{}", "this-is-a-long-hyphenated-phrase"), &[]),
             ("risk-assessment-and-mitigation-plan".into(), &[]),
+            ("Siehe FAQ.iPhone15ProMax.Handbuch.pdf und NASDAQ.Report2026Q4Final.Entwurf.xlsx".into(), &[]),
+            ("AQ.Backup20261224-final-version.tar.gz".into(), &[]),
+            ("AQ.0123456789abcdef0123456789abcdef.key".into(), &[]),
+            ("The new keys begin with AQ. Everything-else-stays-the-same.".into(), &[]),
             // öffentliche Schlüssel und Zertifikate
             (format!("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{} daniel@blub", rnd(43, 40)), &[]),
             (format!("-----BEGIN CERTIFICATE-----\n{}\n{}\n-----END CERTIFICATE-----", rnd(64, 41), rnd(64, 42)), &[]),

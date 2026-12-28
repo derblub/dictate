@@ -22,6 +22,17 @@
 #   recognizer comma before a spoken dash is dropped); p30 and a93 changed (B1, decision of Daniel: `drei Punkte` is no
 #   command any more, it stays words).
 # - version 1 (18.12.2026, re-check of PR #84): rows a108-a113, n83-n86 and g17-g24. No expectation changed.
+# - version 1 (18.12.2026, block G4): rows r01-r30 (region, CH spelling, `St.`), d01-d11 (Denglisch list, D8) and q11-q16 (N-c).
+#   A row of every region holds in CH with `ss` for `ß` (section 4.4). No expectation changed.
+# - version 1 (19.12.2026, review of PR #87): rows r31-r35 and q17; the `St.` rows (class place) no longer name D8, which is the
+#   Denglisch decision. No expectation changed.
+# - version 1 (19.12.2026, block G6): rows w01-w40 of the new class `recognizer`: the input is what Whisper large-v3-turbo
+#   or Parakeet v3 wrote for a spoken row of this set (measurement M1; the note names the row and the engine) or a
+#   synthetic sentence of the same form, and the expectation what the stage types for it. These rows are never
+#   synthesised. No expectation changed.
+# - version 1 (19.12.2026, review of PR #95 and decisions of Daniel): m01, m02 and m13 changed (a comma right before a
+#   bracket or a dash is dropped, also a spoken Komma); w08 changed (the delete phrase with a recognizer comma counts
+#   only at the end of the dictation or before a sentence mark, N3); row w41.
 id	region	class	input	expected	decision	note
 p01	*	punct	Das ist erledigt Punkt	Das ist erledigt.		
 p02	AT	punct	Das passt Beistrich danke	Das passt, danke		Beistrich: Austrian form of the comma
@@ -233,8 +244,8 @@ p36	DE,AT	punct	Hallo Klammer auf Anführungszeichen auf Welt Anführungszeichen
 p37	CH	punct	Hallo Klammer auf Anführungszeichen auf Welt Anführungszeichen zu Klammer zu	Hallo («Welt»)		nested, CH
 p38	*	punct	Das ist ein Ausrufzeichen Doppelpunkt Hallo Ausrufzeichen	Das ist ein Ausrufzeichen: Hallo!		Ausrufzeichen (Duden: AT, and CH next to Ausrufezeichen); after ein it stays a noun
 p39	*	punct	Super Ausrufzeichen	Super!		
-m01	*	pause	Ruf mich Komma Klammer auf ab Montag Klammer zu	Ruf mich, (ab Montag)		a spoken Komma before a bracket stays
-m02	*	pause	Ruf mich, Komma Klammer auf ab Montag Klammer zu	Ruf mich, (ab Montag)		pair of m01: the recognizer wrote the comma and the spoken Komma follows
+m01	*	pause	Ruf mich Komma Klammer auf ab Montag Klammer zu	Ruf mich (ab Montag)		a spoken Komma before a bracket is dropped as well (decision of Daniel, 19.12.2026)
+m02	*	pause	Ruf mich, Komma Klammer auf ab Montag Klammer zu	Ruf mich (ab Montag)		pair of m01: the recognizer wrote the comma and the spoken Komma follows
 m03	DE,AT	pause	Er sagte, Anführungszeichen auf, hallo, Anführungszeichen zu, und ging.	Er sagte „hallo“ und ging.		pause commas around quotes
 m04	CH	pause	Er sagte, Anführungszeichen auf, hallo, Anführungszeichen zu, und ging.	Er sagte «hallo» und ging.		
 m05	*	pause	Es ist fertig Klammer auf Stand Mai Klammer zu. Neuer Satz	Es ist fertig (Stand Mai). Neuer Satz		a sentence mark after a closing bracket stays
@@ -296,7 +307,7 @@ q07	DE,AT	quote	Er sagte Anführungszeichen auf Hallo Anführungszeichen zu. Dan
 q08	DE,AT	quote	Er sagte Anführungszeichen auf Hallo Anführungszeichen zu, und ging	Er sagte „Hallo“ und ging		no comma before a conjunction
 q09	*	quote	Wenn du Zeit hast, Klammer auf, morgen, Klammer zu, komm vorbei.	Wenn du Zeit hast (morgen) komm vorbei.		known limit: the pause comma after a closing bracket is dropped (p12), a grammatical comma is lost (S2, for G4)
 q10	*	quote	Er kam Klammer auf war das Zufall Fragezeichen Klammer zu.	Er kam (war das Zufall?).		a period behind a closing bracket stays
-m13	*	pause	Das ist gut Komma Gedankenstrich wirklich	Das ist gut, – wirklich		a spoken Komma before a dash stays
+m13	*	pause	Das ist gut Komma Gedankenstrich wirklich	Das ist gut – wirklich		a spoken Komma before a dash is dropped as well (decision of Daniel, 19.12.2026)
 m14	*	pause	Hallo, Auslassungspunkte	Hallo, …		the comma before an ellipsis stays (for G4)
 m15	*	pause	Kommst du Auslassungspunkte?	Kommst du …?		a question mark after an ellipsis stays (S5)
 m16	*	pause	Kommst du Auslassungspunkte.	Kommst du …		a period after an ellipsis is dropped
@@ -337,3 +348,101 @@ g21	*	gender	Das Zimmer Doppelpunkt innen ist es dunkel	Das Zimmer: innen ist es
 g22	*	gender	Die Köch Doppelpunkt innen kommen	Die Köch:innen kommen	D4	S-b: a stem the first fix missed
 g23	*	gender	Die Beamt Sternchen innen kommen	Die Beamt*innen kommen	D4	S-b
 g24	*	gender	Die Meinung der Lehrer Doppelpunkt innen	Die Meinung der Lehrer:innen	D4	genitive plural with der
+r01	CH	region	Liebe Grüße aus der Straße	Liebe Grüsse aus der Strasse	D5	CH spelling: ß becomes ss (section 4.4)
+r02	AT	region	Im Jänner und im Feber ist es kalt	Im Jänner und im Feber ist es kalt		Austrian vocabulary is never corrected
+r03	CH	region	Wir parkieren das Velo beim Spital	Wir parkieren das Velo beim Spital		Swiss vocabulary is never corrected
+r04	AT	region	Ein Sackerl Marillen und ein Becher Obers	Ein Sackerl Marillen und ein Becher Obers		
+r05	*	place	Wir fahren nach Sankt Gallen	Wir fahren nach St. Gallen		Sankt before a place of the built-in list
+r06	*	place	Am Sankt Martins Tag	Am Sankt Martins Tag		
+r07	DE	region	Liebe Grüße aus der Straße	Liebe Grüße aus der Straße	D5	minimal pair of r01: ß stays outside Switzerland
+r08	AT	region	Liebe Grüße aus der Straße	Liebe Grüße aus der Straße	D5	minimal pair of r01
+r09	*	region	Heuer gibt es viel Karfiol und Kren	Heuer gibt es viel Karfiol und Kren		AT vocabulary stays in every region
+r10	*	region	Das Trottoir ist frei und wir grillieren heute	Das Trottoir ist frei und wir grillieren heute		CH vocabulary stays in every region
+r11	*	region	Der Marillenknödel kommt mit Obers und Staubzucker	Der Marillenknödel kommt mit Obers und Staubzucker		
+r12	*	region	Das Velo steht am Trottoir vor dem Spital	Das Velo steht am Trottoir vor dem Spital		
+r13	CH	region	Sie rief Anführungszeichen auf Große Grüße Anführungszeichen zu	Sie rief «Grosse Grüsse»	D5	spelling after the command pass, quotes of the region
+r14	DE,AT	region	Sie rief Anführungszeichen auf Große Grüße Anführungszeichen zu	Sie rief „Große Grüße“	D5	minimal pair of r13
+r15	CH	region	Die Straße Komma die Gasse Punkt	Die Strasse, die Gasse.	D5	ß before a spoken mark
+r16	CH	region	Wir lesen ein großes Ausrufezeichen	Wir lesen ein grosses Ausrufezeichen	D5	command noun that is a word, spelling still applies
+r17	CH	region	Das Spiel ist süß Punkt neue Zeile Gruß	Das Spiel ist süss.\nGruss	D5	also across a line break
+r18	CH	region	Er ist groß geworden	Er ist gross geworden	D5	Swiss spelling does not touch umlauts
+r19	CH	region	Er rief Anführungszeichen auf Gieß das Gemüse Anführungszeichen zu	Er rief «Giess das Gemüse»	D5	
+r20	*	place	Sankt Moritz und Sankt Pölten liegen weit auseinander	St. Moritz und St. Pölten liegen weit auseinander		
+r21	*	place	Wir fahren nach Sankt Johann im Pongau	Wir fahren nach St. Johann im Pongau		a place of Austria
+r22	*	place	Das Fest von Sankt Martin feiern wir im November	Das Fest von Sankt Martin feiern wir im November		a feast: no generic rule
+r23	*	place	Sankt Nikolaus kommt am sechsten Dezember	Sankt Nikolaus kommt am 6. Dezember		a feast, the date is G3
+r24	*	place	In Sankt Augustin und in Sankt Goar	In Sankt Augustin und in Sankt Goar		places that are written Sankt officially stay
+r25	*	place	Sankt Gallen Punkt neue Zeile weiter	St. Gallen.\nWeiter		before a spoken mark
+r26	*	place	Er wohnt Klammer auf Sankt Gallen Klammer zu	Er wohnt (St. Gallen)		behind a spoken bracket
+r27	*	place	sankt gallen und sankt moritz	St. gallen und St. moritz		lowercase-only input
+r28	*	place	Sankt Galler Stiftsbibliothek	Sankt Galler Stiftsbibliothek		a longer word is no match
+r29	*	place	Sankt Gallen-Winkeln liegt im Osten	Sankt Gallen-Winkeln liegt im Osten		a hyphenated name that is not on the list
+r30	CH	place	Wir fahren nach Sankt Gallen und lesen die Straße	Wir fahren nach St. Gallen und lesen die Strasse	D5	both rules in one sentence
+d01	*	denglisch	Ich habe den Branch gemergt und gepusht	Ich habe den Branch gemergt und gepusht		
+d02	*	denglisch	Der Merge Request ist offen	Der Merge-Request ist offen	D8	
+d03	*	denglisch	Ich schicke dir eine E Mail	Ich schicke dir eine E-Mail	D8	
+d04	*	denglisch	Das ist Open Source und läuft lokal	Das ist Open Source und läuft lokal	D8	Open Source stays
+d05	*	denglisch	Wir haben das Deployment gepusht und das Meeting upgedatet	Wir haben das Deployment gepusht und das Meeting upgedatet		loanwords and German verb forms pass unchanged
+d06	*	denglisch	Zwei E Mails und ein Pull Request sind da	Zwei E-Mails und ein Pull-Request sind da	D8	plural ending stays attached
+d07	*	denglisch	Die E Mail Adresse fehlt noch	Die E-Mail-Adresse fehlt noch	D8	
+d08	*	denglisch	Der Merge Request Punkt neue Zeile weiter	Der Merge-Request.\nWeiter	D8	before a spoken mark
+d09	*	denglisch	Per E-Mail und per Email geht es auch	Per E-Mail und per Email geht es auch	D8	already written forms stay
+d10	*	denglisch	Die Mail kommt von einem E Mail Programm	Die Mail kommt von einem E-Mail Programm	D8	only the listed words are joined
+d11	CH	denglisch	Die E Mail ist groß	Die E-Mail ist gross	D5,D8	both rules in one sentence
+q11	DE,AT	quote	Anführungszeichen auf Komm Anführungszeichen zu, rief sie, Anführungszeichen auf schnell Anführungszeichen zu.	„Komm“, rief sie, „schnell“.		N-c of the review of PR #84: the comma before a second opening quote is grammar
+q12	CH	quote	Anführungszeichen auf Komm Anführungszeichen zu, rief sie, Anführungszeichen auf schnell Anführungszeichen zu.	«Komm», rief sie, «schnell».		N-c, Swiss quotes
+q13	DE,AT	quote	Er sagte, Anführungszeichen auf ja Anführungszeichen zu.	Er sagte „ja“.		minimal pair of q11: no closing quote before, the pause comma goes
+q14	DE,AT	quote	Anführungszeichen auf Komm Anführungszeichen zu, sagte sie. Dann, Anführungszeichen auf nein Anführungszeichen zu.	„Komm“, sagte sie. Dann „nein“.		minimal pair of q11: a sentence ended in between
+q15	DE,AT	quote	Anführungszeichen auf Komm Anführungszeichen zu, rief sie und lief schon davon als er, Anführungszeichen auf warte Anführungszeichen zu.	„Komm“, rief sie und lief schon davon als er „warte“.		minimal pair of q11: the clause is longer than six words
+q16	DE,AT	quote	Anführungszeichen auf Komm Anführungszeichen zu und sie rief, Anführungszeichen auf schnell Anführungszeichen zu.	„Komm“ und sie rief „schnell“.		minimal pair of q11: no comma after the first quote
+q17	DE,AT	quote	Er sagte, Anführungszeichen auf A Anführungszeichen zu, sie sagte, Anführungszeichen auf B Anführungszeichen zu.	Er sagte „A“, sie sagte „B“.		minimal pair of q11 (review of PR #87, nit 3): a clause that starts with its subject opens new speech, the comma goes; the colon a writer would add is a known limit
+r31	CH	region	Sankt Anton an der Jessnitz und Sankt Anton an der Jeßnitz	St. Anton an der Jessnitz und St. Anton an der Jessnitz	D5	ß and ss are alike in the St. list, the output is Swiss (review of PR #87, nit 9)
+r32	AT	place	Wir fahren nach Sankt Paul im Lavanttal und Sankt Stefan-Afiesl	Wir fahren nach St. Paul im Lavanttal und St. Stefan-Afiesl		municipalities of the registers that a label list missed (review of PR #87, S2)
+r33	*	place	Sankt Johann im Saggautal und Sankt Johann in der Haide	Sankt Johann im Saggautal und Sankt Johann in der Haide		written out by the register: the bare Johann does not take a place suffix
+r34	*	place	Sankt Johann in Tirol und Sankt Johann im Pongau	St. Johann in Tirol und St. Johann im Pongau		minimal pair of r33: the long forms have their own entries
+r35	*	place	Sankt Silvester und Sankt Urban kommen im Kalender vor	Sankt Silvester und Sankt Urban kommen im Kalender vor		bare saints stay, also where a register writes St.
+w01	*	recognizer	Hallo neue Zeilewelt!	Hallo\nWelt!		l01, Whisper: Zeile glued to the next word
+w02	*	recognizer	Hallo neue Zeilenwelt!	Hallo neue Zeilenwelt!		l01, Parakeet: Zeilen… is the form of real compounds (neue Zeilenlänge) and stays
+w03	*	recognizer	Die Meinung der Lehrer DoppelpunktInnen	Die Meinung der Lehrer:innen	D4	g24, Parakeet: command glued to innen
+w04	*	recognizer	Um acht Uhr DoppelpunktInnen.	Um 8 Uhr: innen.	D4	g12, Parakeet: no person noun, a colon
+w05	*	recognizer	Die leere DoppelpunktInnen kommen.	Die leere: innen kommen.	D4	a14, Parakeet: the noun is misheard, so a colon
+w06	CH	recognizer	Sie sagte Anführungszeichen auf Ja-Anführungszeichen zu.	Sie sagte «Ja».		p10, Whisper: command joined by a hyphen
+w07	DE,AT	recognizer	Er sagte Anführungszeichen auf Hallo-Ausrufezeichen Anführungszeichen zu und ging.	Er sagte „Hallo!“ und ging.		q06, Whisper
+w08	*	recognizer	Das ist falsch löscht, das letzte Wort richtig.	Das ist falsch löscht, das letzte Wort richtig.		e01, Parakeet: with the comma in running text the phrase is a clause (review of PR #95, N3)
+w09	CH	recognizer	Hallo Klammer, auf Anführungszeichen, auf Welt Anführungszeichen zu Klammer zu.	Hallo («Welt»).		p37, Parakeet
+w10	AT	recognizer	Das passt bei Strich Danke.	Das passt, Danke.		p02, Whisper: Beistrich as two words
+w11	AT	recognizer	Das passt bei Strich-Danke.	Das passt, Danke.		p02, Parakeet
+w12	AT	recognizer	Das passt bei Strich, danke.	Das passt, danke.		p41 form in AT, Parakeet: the recognizer comma is replaced
+w13	DE,CH	recognizer	Das passt bei Strich danke.	Das passt bei Strich danke.		p41, both: Beistrich is the Austrian comma only
+w14	DE	recognizer	Die Nummer ist null eins sieben eins, zwölf, vierunddreißig, sechsundfünfzig, zwanzig Uhr.	Die Nummer ist 0171 12 34 56 20 Uhr.	D3	n85, Parakeet: pause commas between the groups
+w15	DE	recognizer	Die Nummer ist null eins sieben eins zwölf, vierunddreißig, sechsundfünfzig, zwanzig Uhr.	Die Nummer ist 0171 12 34 56 20 Uhr.	D3	n85, Parakeet
+w16	CH	recognizer	Die Nummer ist Null sieben neun, eins, zwei, drei, vier, fünf, sechs, sieben.	Die Nummer ist 079 1234567.	D3	n30, Parakeet: pause commas between the digits
+w17	CH	recognizer	Die Nummer ist Null sieben, neun, eins, zwei, drei, vier, fünf, sechs, sieben.	Die Nummer ist 079 1234567.	D3	n30, Parakeet
+w18	*	recognizer	Die Kundennummer ist null vier, sieben, eins, eins, zwei, drei.	Die Kundennummer ist 0471123.	D3	M2 form (digits after commas, half converted before G6)
+w19	*	recognizer	Wir nehmen zwei, sieben, neun und zehn.	Wir nehmen zwei, sieben, neun und zehn.		a list is no digit string
+w20	*	recognizer	Die Codes sind null sieben, eins, zwei, vier Leute warten.	Die Codes sind 0712, vier Leute warten.		one digit before a noun is a count
+w21	*	recognizer	Das Brett ist sieben, Komma zwei Meter lang.	Das Brett ist 7,2 Meter lang.		pause comma before a spoken Komma
+w22	*	recognizer	Das Brett ist sieben Komma, zwei Meter lang.	Das Brett ist 7,2 Meter lang.		pause comma after a spoken Komma
+w23	CH	recognizer	Das Velo kostet zweitausendvierhundert Frankenfünfzig.	Das Velo kostet CHF 2'400.50.	D2	n03, Parakeet: currency glued to the cents
+w24	AT	recognizer	Die Nummer ist 066 412 3456 Euro.	Die Nummer ist 066 412 3456 Euro.		n86, Parakeet: recognizer digit groups are no amount
+w25	AT	recognizer	Die Nummer ist 066412 3456 Euro.	Die Nummer ist 066412 3456 Euro.		n86, Parakeet
+w26	CH	recognizer	Es waren 25.000 Leute da.	Es waren 25'000 Leute da.	D2	n19, Whisper: recognizer thousands groups in CH (decision of 19.12.2026)
+w27	CH	recognizer	Es kamen 1.250.000 Besucher.	Es kamen 1'250'000 Besucher.	D2	recognizer thousands groups in CH
+w28	CH	recognizer	Es waren 25 000 Leute da.	Es waren 25'000 Leute da.	D2	space form in CH
+w29	DE,AT	recognizer	Es waren 25.000 Leute und 25 000 Gäste da.	Es waren 25.000 Leute und 25 000 Gäste da.		recognizer digits stay in DE and AT
+w30	CH	recognizer	Version 2.100 kommt am 1.12.2026 um 8.15 Uhr.	Version 2.100 kommt am 1.12.2026 um 8.15 Uhr.		version, date and time keep their points in CH
+w31	CH	recognizer	Die Adresse ist 192.168.100.200 und der Wert 1.250,5.	Die Adresse ist 192.168.100.200 und der Wert 1.250,5.		IP address and decimal stay in CH
+w32	CH	recognizer	Die Nummer ist 079 123 456 und die PIN 1.234.	Die Nummer ist 079 123 456 und die PIN 1.234.		phone number and a number after a cue word stay in CH
+w33	CH	recognizer	Siehe /daten/25.000/ und `25.000` und 25.000er.	Siehe /daten/25.000/ und `25.000` und 25.000er.		path, code and a word stay in CH
+w34	CH	recognizer	Wir fahren nach St Gallen und lesen die Straße.	Wir fahren nach St. Gallen und lesen die Strasse.	D5	r30, Parakeet: St without its dot
+w35	*	recognizer	Sanktgallen Punkt Neue Zeile weiter	St. Gallen.\nWeiter		r25, Parakeet: Sankt glued to the place
+w36	*	recognizer	Ruf mich, Klammer auf Ab Montag Klammer zu.	Ruf mich (Ab Montag).		m01, Parakeet: a recognizer comma before a bracket is a pause (section 7.3, G6)
+w37	*	recognizer	Das ist gut, Gedankenstrich wirklich.	Das ist gut – wirklich.		m13, Parakeet: a recognizer comma before a dash is a pause (section 7.3, G6)
+w38	*	recognizer	Der Satz endet, neuer Absatz. Hier geht es weiter.	Der Satz endet,\n\nHier geht es weiter.		l06, Parakeet: a mark before a break stays (module header of commands.rs)
+w39	*	recognizer	Das ist ein Riesen-Fragezeichen für uns.	Das ist ein Riesen-Fragezeichen für uns.		a hyphenated noun after a determiner stays
+w40	AT	recognizer	Der Pegel steht bei Strich drei.	Der Pegel steht bei Strich drei.		bei Strich before a number is a mark on a scale
+w41	*	recognizer	Das ist falsch löscht, das letzte Wort.	Das ist		e01 form at the end of the dictation, where a scratch phrase counts (D7)
+w42	DE	recognizer	Die Nummer ist null ein sieben zwei drei vier fünf sechs sieben acht neun	Die Nummer ist 0172 3456789	D3	G7 part 3, Parakeet: a lone ein between two digits is the digit 1
+w43	AT	recognizer	Die Nummer ist null ein sieben zwei drei vier fünf sechs sieben acht neun	Die Nummer ist 01723456789	D3	G7 part 3: no Austrian mobile prefix, one digit string
+w44	*	recognizer	Die PIN ist vier ein sieben zwei.	Die PIN ist 4172.		G7 part 3: after a cue word
+w45	*	recognizer	Ich habe ein Haus und ein zwei Tage Zeit.	Ich habe ein Haus und ein zwei Tage Zeit.		G7 part 3: the article and a count stay

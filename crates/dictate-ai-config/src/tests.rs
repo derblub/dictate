@@ -130,6 +130,16 @@ fn clean_prompt_forbids_commentary_foreign_text_and_content_changes() {
 }
 
 #[test]
+fn clean_prompt_forbids_guessing_unclear_names_dates_and_numbers() {
+    const RULE: &str = "Never guess: an unclear or incomplete name, date, month, number, amount or unit stays as it is in the text, even if it looks like a recognition error.";
+    assert!(PROMPT_CLEAN.contains(RULE));
+    // the rule is the only change against the previous default, and a file that froze that one loads as the new default
+    assert_eq!(PROMPT_CLEAN.replace(&format!(" {RULE}"), ""), crate::cfg::SUPERSEDED_CLEAN_WITHOUT_NO_GUESSING);
+    assert!(is_superseded_mode_prompt("clean", crate::cfg::SUPERSEDED_CLEAN_WITHOUT_NO_GUESSING));
+    assert!(!is_superseded_mode_prompt("clean", PROMPT_CLEAN) && !is_superseded_mode_prompt("mine", crate::cfg::SUPERSEDED_CLEAN_WITHOUT_NO_GUESSING));
+}
+
+#[test]
 fn length_budget_note_names_a_limit_with_margin_below_the_checked_one() {
     // 34 Zeichen Eingabe: geprüft wird 102, genannt werden 80 % davon
     let n = length_budget_note(102);
@@ -161,4 +171,128 @@ fn length_budget_comes_after_the_guard_and_the_prompt() {
     // der Prompt enthält die Zahl nicht: sie kommt je Anfrage vom Code
     assert!(!PROMPT_REFINE.contains("three times") && !PROMPT_REFINE.contains("times as long"));
     assert!(PROMPT_REFINE.contains("limit for your answer comes at the end"));
+}
+
+/// Invented keys in the forms of the providers: Anthropic, OpenAI (old and new), OpenRouter, DeepSeek, Google (old and new), Groq, xAI, Hugging Face
+const KEYS: [&str; 10] = [
+    concat!("sk", "-ant-api03-Zz9xW8vU7tS6rQ5pO4nM3lK2jI1h-G0fE9dC8bA7_zY6xW5vU4tS3-AA"),
+    concat!("sk", "-PRIVATEa1B2c3D4e5F6g7H8i9J0kKlLmMnNoOpPqQrRsS"),
+    concat!("sk", "-proj-Zz9xW8vU7tS6rQ5pO4nM3lK2_jI1hG0fE9dC8bA7zY6xW5-vU4tS3"),
+    concat!("sk", "-or-v1-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+    concat!("sk", "-0123456789abcdef0123456789abcdef"),
+    concat!("AI", "zaSyZz9xW8vU7tS6rQ5pO4nM3lK2jI1hG0fE9"),
+    concat!("A", "Q.Zz9xW8vU7tS6rQ5pO4nM3lK2_jI1hG0fE9dC8bA7zY6xW5-vU4tS3"),
+    concat!("gs", "k_Zz9xW8vU7tS6rQ5pO4nM3lK2jI1hG0fE9dC8bA7zY6xW5vU4tS3r"),
+    concat!("xa", "i-Zz9xW8vU7tS6rQ5pO4nM3lK2jI1hG0fE9dC8bA7zY6xW5vU4tS3r"),
+    concat!("h", "f_ZzYyXxWwVvUuTtSsRrQqPpOoNnMmLlKkJj"),
+];
+
+/// Pasted without selecting the old content first, a key stands behind, before or in the middle of a path.
+#[test]
+fn a_key_next_to_a_path_is_no_path() {
+    let mut missed = vec![];
+    for key in KEYS {
+        for with in [
+            format!("/run/openai{key}"),
+            format!("~/.config/openai/key{key}"),
+            format!("~/keys/claude{key}"),
+            format!("~/secrets/data{key}"),
+            format!("/run/openai {key}"),
+            format!("/run/secrets/{key}"),
+            format!("~/{key}"),
+            format!("/{key}"),
+            format!("/run/{key}openai"),
+            format!("/run/{key}/openai.txt"),
+            format!(" /run/openai.key{key} "),
+        ] {
+            if is_key_path(&with) || !hides_key(&with) {
+                missed.push(with);
+            }
+        }
+    }
+    // behind a word that makes "disk-", "task-" or "desk-" of it, the capital letters of a key still tell it from a name
+    for path in ["/mnt/di", "/home/x/ta", "/home/x/de"] {
+        missed.extend([KEYS[0], KEYS[1], KEYS[2]].map(|k| format!("{path}{k}")).into_iter().filter(|p| is_key_path(p)));
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+#[test]
+fn names_that_only_resemble_a_key_are_paths() {
+    let refused: Vec<&str> = [
+        "",
+        "/",
+        "~/k",
+        "/run/openai",
+        "~/.config/anthropic/api-key",
+        "~/.config/sk-ant-key",
+        "~/.config/sk-ant-api03-key.txt",
+        "~/keys/sk-ant-production-2026-workspace-key",
+        "~/keys/sk-ant-backup20261224.txt",
+        "~/keys/sk-openai-2026-12-24-backup.txt",
+        "~/keys/sk-proj-dictate-desktop-2026.key",
+        "~/keys/hf_token_for_dictate_2026",
+        "~/keys/gsk_dictate_desktop_2026",
+        "~/keys/xai-dictate-desktop-2026",
+        "/run/secrets/risk-assessment-2026-q4-final",
+        "/var/backups/disk-backup-2026-12-24-full/key",
+        "/etc/desk-lamp-2/key",
+        "/tmp/task-3f2504e0-4f89-11d3-9a0c-0305e82c3301/key",
+        "/tmp/task-0123456789abcdef0123456789abcdef/key",
+        "/mnt/disk-WD40EFRX68N32N0WCC7K0AB1234/key",
+        "/run/media/x/0f3b5c1e-7a2d-4d7b-9f63-2b1c0d9e8f7a/key",
+        "/nix/store/0c1b2a3d4f5g6h7i8j9k0l1m2n3p4q5r-openai-key",
+        "/home/x/FAQ.md",
+        "/home/x/FAQ.iPhone15ProMax-Handbuch-2026.pdf",
+        "/home/x/NASDAQ.Report2026Q4Final-Entwurf.xlsx",
+        "/home/x/AQ.Backup20261224.key",
+        "/home/x/AQ.0123456789abcdef0123456789abcdef.key",
+        "/home/x/.ssh/id_ed25519_sk-laptop-2026-12-24",
+        "/home/x/Schlüssel für die KI/anthropic.key",
+    ]
+    .into_iter()
+    .filter(|p| !is_key_path(p) || hides_key(p))
+    .collect();
+    assert!(refused.is_empty(), "{refused:#?}");
+}
+
+/// Whatever the server is: also one that may name its models as it likes.
+#[test]
+fn a_key_is_no_model() {
+    let mut wrong = vec![];
+    for (preset, provider, endpoint) in [
+        ("anthropic", "anthropic", ""),
+        ("openai", "openai", ""),
+        ("ollama", "ollama", ""),
+        ("custom", "openai", "https://llm.example/v1"),
+        ("custom", "anthropic", "http://127.0.0.1:4000"),
+    ] {
+        let cfg = AiCfg { preset: preset.into(), provider: provider.into(), endpoint: endpoint.into(), ..AiCfg::default() };
+        // the beginning alone is enough, no model begins like that
+        let mut keys: Vec<String> = KEYS.map(String::from).to_vec();
+        keys.extend([concat!("sk", "-ant-PRIVATE").into(), concat!("sk", "-PRIVATE").into(), format!("  {} ", KEYS[1]), format!("gpt-4o{}", KEYS[1])]);
+        for key in keys {
+            match cfg.check_model(&key) {
+                Err(m) if m.contains("API key") && !m.contains("PRIVATE") && !m.contains(key.trim()) => {}
+                other => wrong.push(format!("{preset}/{provider}, {key:?}: {other:?}")),
+            }
+        }
+        for model in [
+            "",
+            "gpt-4o-2024-11-20",
+            "qwen2.5:7b-instruct-q4_K_M",
+            "xai-org/grok-2",
+            "openrouter/risk-model-2026-12-24-large",
+            "hf.co/x/multitask-bert-base-uncased-2024",
+            "meta-llama/llama-4-scout-17b-16e-instruct",
+            "accounts/x/models/disk-0123456789abcdef0123",
+            "hf.co/x/FAQ.iPhone15ProMax-7b-instruct-2026",
+            "ft:gpt-4o-mini-2024-07-18:x::AbCdEfGh12",
+        ] {
+            if matches!(cfg.check_model(model), Err(m) | Ok(Some(m)) if m.contains("API key")) {
+                wrong.push(format!("{preset}/{provider}: {model:?} is refused"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

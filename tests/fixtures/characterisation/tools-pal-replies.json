@@ -349,7 +349,7 @@
   },
   {
     "reply": {
-      "error": "The command palette is off (Settings › Palette)",
+      "error": "The command palette is off (Settings › Tools › Command palette)",
       "ok": false
     },
     "request": {
@@ -359,7 +359,7 @@
   },
   {
     "reply": {
-      "error": "The command palette is off (Settings › Palette)",
+      "error": "The command palette is off (Settings › Tools › Command palette)",
       "ok": false
     },
     "request": {
@@ -369,7 +369,7 @@
   },
   {
     "reply": {
-      "error": "The command palette is off (Settings › Palette)",
+      "error": "The command palette is off (Settings › Tools › Command palette)",
       "ok": false
     },
     "request": {
@@ -380,7 +380,7 @@
   },
   {
     "reply": {
-      "error": "The command palette is off (Settings › Palette)",
+      "error": "The command palette is off (Settings › Tools › Command palette)",
       "ok": false
     },
     "request": {
@@ -389,7 +389,7 @@
   },
   {
     "reply": {
-      "error": "The command palette is off (Settings › Palette)",
+      "error": "The command palette is off (Settings › Tools › Command palette)",
       "ok": false
     },
     "request": {

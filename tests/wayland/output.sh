@@ -10,6 +10,8 @@
 
 CLIP="$HERE/nested/target/debug/nested-clip"
 TEXT='Grüße, Maß: äöü ÄÖÜ ß € – „ok“ :,-.;!?'
+# An ordinary letter with 73 different characters: more than one keyboard map took before block 11c
+LETTER='Sehr geehrte Frau Müller, vielen Dank für Ihre Nachricht vom 12.03.2026! Wir haben Größe, Übung und Ärger geprüft: 30 % Rabatt, 45 Stück (Quittung Nr. 789/6), „Zwölf Boxkämpfer jagen Viktor quer über den Sylter Deich“ – passt das? Öffnen Sie bitte die Anlage; Jana, Tom, Rosa, Yvonne, Xaver und Igor lesen mit.'
 T3APP=dictate-test-text
 KBAPP=dictate-test-kbd
 
@@ -105,15 +107,13 @@ nested_wait 10 has_win "$T3APP" || bad "text window $T3APP"
 nested_wait 10 has_win "$KBAPP" || bad "text window $KBAPP"
 nmsg -j windows >"$D/windows-w2.json"
 
-# --- 11. T3: GTK-Feld mit Eingabemethode, Umlaute, zweite Zeile (Shift+Return über T2), langer Text in Stücken ---
+# --- 11. T3: GTK-Feld mit Eingabemethode, Umlaute, langer Text in Stücken; mehrzeilig ganz über einen Weg ----------
 focus "$T3APP" || bad "focus $T3APP"
 n=$(routes input-method)
 d0=$(done_count)
-send_final "$TEXT
-Zweite Zeile DICTATE-PRIVACY-MARKER-7f3a"
+send_final "$TEXT DICTATE-PRIVACY-MARKER-7f3a"
 check "T3: route input method" wait_route input-method "$n"
-check "T3: GTK field gets the exact text with a newline" nested_wait 5 text_is t3 "$TEXT
-Zweite Zeile DICTATE-PRIVACY-MARKER-7f3a"
+check "T3: GTK field gets the exact text" nested_wait 5 text_is t3 "$TEXT DICTATE-PRIVACY-MARKER-7f3a"
 wait_done "$d0"
 check "T3: input method destroyed after the output" nested_wait 3 bash -c "grep -q 'input method destroyed' '$UI_LOG'"
 grep -o 'settled after .* niri [0-9]* ms)' "$UI_LOG" | head -n 2 | sed 's/^/info T3 /'
@@ -123,6 +123,24 @@ d0=$(done_count)
 send_final "$LONG"
 check "T3: 5000-byte text arrives exactly (several commits)" nested_wait 8 text_is t3 "$before$LONG"
 wait_done "$d0"
+check "T3: both through the input method" test "$(routes input-method)" -eq $((n + 2))
+# Line breaks go with the text: one way, one order, no key and no clipboard (order.sh)
+before=$(text_of t3)
+n=$(routes input-method)
+d0=$(done_count)
+send_final "$TEXT
+Zweite Zeile DICTATE-PRIVACY-MARKER-7f3a"
+check "T3: a text with a line break goes through the input method" wait_route input-method "$n"
+check "T3: GTK field gets the exact text with a newline" nested_wait 8 text_is t3 "$before$TEXT
+Zweite Zeile DICTATE-PRIVACY-MARKER-7f3a"
+wait_done "$d0"
+LINES_LONG=$(python3 -c 'print("\n".join(f"Zeile {i} äöü" for i in range(400)), end="")')
+before=$(text_of t3)
+d0=$(done_count)
+send_final "$LINES_LONG"
+check "T3: 400 lines arrive exactly (several commits)" nested_wait 8 text_is t3 "$before$LINES_LONG"
+wait_done "$d0"
+check "T3: no Return key for the line breaks" bash -c "! grep -qE '^key .*(Return|Enter)' '$NESTED_DIR/t3.log'"
 
 # --- 12. T2 im GTK-Feld (Ausnahme keyboard_only, typing.output = type): exakte Zeichen -----------------------------
 set_config '{"typing": {"output": "type", "keyboard_only_app_ids": ["dictate-test-kbd"]}, "actions": {"terminal_classes": ["Alacritty", "XTerm", "xterm"]}}' || bad "config reload (type)"
@@ -150,6 +168,79 @@ d0=$(done_count)
 send_final "" BackSpace Return ctrl+w BackSpace
 wait_done "$d0"
 check "T2: only BackSpace from final.keys (two removed)" nested_wait 3 text_is kb "${before%??}"
+
+# Undo must follow the original window, even when both windows share an app ID.
+original=$(win_id "$KBAPP")
+nested_spawn sibling env TARGET_TITLE=undo-sibling python3 "$HERE/target.py" text "$KBAPP"
+sibling_pid=$NESTED_LAST_PID
+nested_wait 10 has_win undo-sibling || bad "undo: sibling window"
+focus undo-sibling || bad "undo: focus sibling"
+d0=$(done_count)
+send_final "keep"
+check "undo: sibling has text" nested_wait 5 text_is sibling keep
+wait_done "$d0"
+nmsg action focus-window --id "$original"
+check "undo: original focused" nested_wait 3 focused_is "$original"
+d0=$(done_count)
+send_final "original"
+wait_done "$d0" || bad "undo: original output completed"
+focus undo-sibling || bad "undo: return to sibling"
+# GTK may show the marker before its output job finishes. Wait for that
+# specific completion before counting jobs for the focus round trip.
+marker_count() { grep -cE 'output job [0-9]+: 1 chars, 0 keys: Written' "$UI_LOG"; }
+markers=$(marker_count)
+marker_done() { (( $(marker_count) > markers )); }
+send_final "" BackSpace
+send_final "!"
+check "undo: another window of the same application keeps its text" nested_wait 5 text_is sibling "keep!"
+check "undo: marker completed" nested_wait 5 marker_done
+# Require input in both fields and further input after returning to the first.
+set_config '{"typing":{"output":"type","delay_ms":40,"keyboard_only_app_ids":["dictate-test-kbd"]}}' || bad "undo: slow typing"
+d0=$(done_count)
+size_before=$(tlen sibling)
+other_size=$(tlen kb)
+grew() { (( $(tlen "$1") > $2 )); }
+send_final "$(printf '%0160d' 0)"
+check "undo: typing started" nested_wait 3 grew sibling "$size_before"
+nmsg action focus-window --id "$original"
+check "undo: focus left during typing" nested_wait 3 focused_is "$original"
+check "undo: typing reached the other field" nested_wait 3 grew kb "$other_size"
+at_return=$(tlen sibling)
+focus undo-sibling || bad "undo: focus returned"
+check "undo: typing continued after return" nested_wait 3 grew sibling "$at_return"
+check "undo: output still active" test "$(done_count)" -eq "$d0"
+wait_done "$d0" 15 || bad "undo: slow typing completed"
+all_delivered() { (( $(tlen sibling) + $(tlen kb) == size_before + other_size + 160 )); }
+check "undo: both fields received the complete output between them" nested_wait 3 all_delivered
+before=$(text_of sibling)
+other_before=$(text_of kb)
+discarded_undos() { grep -c 'final: 0 chars, 1 keys, discarded' "$UI_LOG"; }
+discarded_before=$(discarded_undos)
+markers=$(marker_count)
+send_final "" BackSpace
+send_final "!"
+check "undo: marker after temporary focus change completed" nested_wait 5 marker_done
+check "undo: a temporary focus change revokes undo" test "$(discarded_undos)" -eq "$((discarded_before + 1))"
+check "undo: the starting field retains all its text" nested_wait 5 text_is sibling "$before!"
+check "undo: the other field retains all its text" text_is kb "$other_before"
+set_config '{"typing":{"output":"type","keyboard_only_app_ids":["dictate-test-kbd"]},"actions":{"terminal_classes":["Alacritty","XTerm","xterm"]}}' || bad "undo: restore typing"
+kill -TERM "$sibling_pid"
+nested_wait 3 focused_is "$original" || focus "$KBAPP" || bad "undo: return to original"
+
+# Lock the private test session after a completed output.
+before=$(text_of kb)
+d0=$(done_count)
+send_final "safe"
+wait_done "$d0" || bad "undo: output completed before lock"
+locks_before=$(grep -c 'session locked' "$UI_LOG")
+if [[ $DBUS_SYSTEM_BUS_ADDRESS == "unix:path=$NESTED_RT/"* ]]; then
+    gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" -d org.freedesktop.login1 -o /org/dictate/test -m org.dictate.Test.Lock _32 >/dev/null
+fi
+lock_seen() { (( $(grep -c 'session locked' "$UI_LOG") > locks_before )); }
+check "undo: lock observed" nested_wait 5 lock_seen
+send_final "" BackSpace
+send_final "!"
+check "undo: lock revokes completed output" nested_wait 5 text_is kb "${before}safe!"
 
 # --- 13. Modifikator gehalten: nichts wird geschrieben, bis er los ist; Positivkontrolle Mod+Q --------------------
 before=$(text_of kb)
@@ -180,6 +271,17 @@ check "mods: target saw no modified q" bash -c "! grep -q '^key q ' '$NESTED_DIR
 nkeys alt+q
 nflush
 check "mods: positive control, physical Mod+Q fires the shortcut" nested_wait 3 test -e "$MARK/mod-q"
+# Caps lock on: capital letters are the second level of a key (block 11c), but the virtual keyboard has a state of its own
+before=$(text_of kb)
+nkeys capslock g
+nflush
+check "caps lock: positive control, a key pressed by hand is a capital" nested_wait 3 text_is kb "${before}G"
+d0=$(done_count)
+send_final "abc Abc 1!ä"
+wait_done "$d0"
+check "caps lock: typed text keeps its case" nested_wait 3 text_is kb "${before}Gabc Abc 1!ä"
+nkeys capslock
+nflush
 focus "$KBAPP"
 
 # --- 14. Abbruch mitten im Tippen: Warteschlange leer, keine Taste bleibt hängen --------------------------------
@@ -279,6 +381,8 @@ wait_done "$d0"
 check "paste: confirmed" bash -c "grep -E 'output job [0-9]+: .*keys: Written' '$UI_LOG' | tail -n 1 | grep -q Written"
 check "paste: owner lost the selection while pasting" grep -q cancelled "$NESTED_DIR/offer.log"
 check "paste: history skipped the dictated text (hint secret)" grep -q 'skipped (secret)' "$NESTED_DIR/hist.log"
+# somebody reads along here (the greedy history), so the old content comes back a few seconds later (`clip.rs`, READER_HOLD)
+check "paste: the old clipboard is put back" nested_wait 8 grep -q 'clipboard: restored 6 types' "$UI_LOG"
 WAYLAND_DISPLAY="$NESTED_NIRI_WL" "$CLIP" save "$D/clip-out" 2>"$D/clip-save.log"
 check "paste: all 6 types restored" cmp -s "$D/clip-in/types.txt" "$D/clip-out/types.txt"
 same=1
@@ -291,7 +395,10 @@ exec {OFD}>&-
 # --- 16a. Einfügen in ein XWayland-Programm (eigentlicher Fall des Einfügens: keine Eingabemethode, kein Terminal) -
 XDISP="$(sed 's/\x1b\[[0-9;]*m//g' "$NESTED_DIR/niri.log" | grep -oE 'listening on X11 socket: :[0-9]+' | grep -oE ':[0-9]+$' | head -1)"
 if [[ -n $XDISP && $XDISP != :0 ]]; then
-    DISPLAY="$XDISP" GDK_BACKEND=x11 nested_spawn x11 python3 "$HERE/target.py" text dictate-test-x11
+    # Drawn without the GPU: under XWayland GTK took Vulkan, and once the device was lost (10 s without an event loop, longer
+    # than the 5 s a paste waits), so the window read the Ctrl+V only after the clipboard was restored (block 11c)
+    TARGET_SLOW_FILE="$D/x11-slow" DISPLAY="$XDISP" GDK_BACKEND=x11 GSK_RENDERER=cairo nested_spawn x11 python3 "$HERE/target.py" text dictate-test-x11
+    X11_PID=$NESTED_LAST_PID
     nested_wait 30 has_win dictate-test-x11 || bad "x11 text window"
     sleep 0.5
     focus dictate-test-x11
@@ -303,6 +410,27 @@ if [[ -n $XDISP && $XDISP != :0 ]]; then
     check "x11: XWayland field gets the pasted text" nested_wait 8 text_is x11 "Über X eingefügt"
     wait_done "$d0" 12
     check "x11: paste confirmed (fetch after the Ctrl+V seen)" bash -c "grep -E 'output job [0-9]+: .*keys: ' '$UI_LOG' | tail -n 1 | grep -q 'keys: Written'"
+    # Typed text (block 11c): the window hangs for 5 s and reads all the keys afterwards, with the keyboard map that is
+    # current then. A letter with more than 47 different characters and the text behind it need the same one
+    # (`Keymap::standard`). The X server started after the first typed texts, so it also shows whether niri sends it the map
+    # again (`Keymap::to_xkb`)
+    set_config '{"typing": {"output": "type", "delay_ms": 4, "keyboard_only_app_ids": ["dictate-test-kbd"]}, "actions": {"terminal_classes": ["Alacritty", "XTerm", "xterm"]}}' || bad "config reload (x11, type)"
+    focus dictate-test-x11
+    before=$(text_of x11)
+    n=$(routes keyboard)
+    d0=$(done_count)
+    echo 5000 >"$D/x11-slow"
+    kill -USR1 "$X11_PID"
+    check "x11: the window is busy before the text comes" nested_wait 3 grep -qx block "$NESTED_DIR/x11.log"
+    send_final "$LETTER"
+    wait_done "$d0" 20
+    d0=$(done_count)
+    send_final "Größe 7"
+    wait_done "$d0"
+    check "x11: it was busy until everything was typed" bash -c "! grep -qx unblock '$NESTED_DIR/x11.log'"
+    check "x11: typing takes the keyboard" wait_route keyboard "$n"
+    check "x11: a typed letter arrives exactly although the window reads it late" nested_wait 12 text_is x11 "$before${LETTER}Größe 7"
+    set_config '{"typing": {"output": "paste", "keyboard_only_app_ids": ["dictate-test-kbd"]}, "actions": {"terminal_classes": ["Alacritty", "XTerm", "xterm"]}}' || bad "config reload (x11, paste)"
     focus "$KBAPP"
 else
     bad "x11 paste skipped: no safe X display (${XDISP:-none})"
@@ -363,8 +491,9 @@ else
     bad "alacritty not installed"
 fi
 
-# --- 18b. Chromium mit T2 (Ausnahmeliste, typing.output = type): Text, der alle 48 Zeichenplätze und einen zweiten
-# Abschnitt füllt. Chromium deutete Code 14 als Rücktaste (S2); jede Taste auf einem Sondercode verlöre hier Zeichen
+# --- 18b. Chromium mit T2 (Ausnahmeliste, typing.output = type): Text, der alle Buchstabentasten in beiden
+# Ebenen (ohne und mit Umschalttaste) benutzt. Chromium deutete Code 14 als Rücktaste (S2); jede Taste auf einem Sondercode
+# verlöre hier Zeichen
 if command -v chromium >/dev/null; then
     mkdir -p "$D/chr"
     cat >"$D/chr/page.html" <<'EOF'
@@ -406,6 +535,7 @@ XDISP="$(sed 's/\x1b\[[0-9;]*m//g' "$NESTED_DIR/niri.log" | grep -oE 'listening 
 if [[ -n $XDISP && $XDISP != :0 ]] && command -v xterm >/dev/null; then
     : >"$D/xterm.bin"
     DISPLAY="$XDISP" LC_ALL=en_US.UTF-8 nested_spawn xterm xterm -u8 -T dictate-xterm -e python3 -I "$D/rawcat.py" "$D/xterm.bin" </dev/null
+    XTERM_PID=$NESTED_LAST_PID
     nested_wait 30 has_win dictate-xterm || bad "xterm window"
     sleep 0.5
     focus dictate-xterm
@@ -417,6 +547,16 @@ zwei"
     check "xterm: route keyboard (terminal without input method)" wait_route keyboard "$n"
     check "xterm: exact UTF-8 and Return" nested_wait 8 bytes_are "$D/xterm.bin" "$(python3 -c 'import sys; print((sys.argv[1] + "\r" + "zwei").encode().decode("latin-1").encode("unicode_escape").decode(), end="")' "$TEXT")"
     wait_done "$d0"
+    : >"$D/xterm.bin"
+    d0=$(done_count)
+    # Held while the letter is typed, so it reads every key with the map that is current at the end
+    kill -STOP "$XTERM_PID"
+    send_final "$LETTER"
+    wait_done "$d0" 20
+    check "xterm: it read nothing while it was held" bash -c "[[ ! -s '$D/xterm.bin' ]]"
+    kill -CONT "$XTERM_PID"
+    printf '%s' "$LETTER" >"$D/xterm-want.bin"
+    check "xterm: a long letter arrives exactly although it is read late" nested_wait 8 cmp -s "$D/xterm.bin" "$D/xterm-want.bin"
 else
     bad "xterm skipped: no safe X display (${XDISP:-none})"
 fi

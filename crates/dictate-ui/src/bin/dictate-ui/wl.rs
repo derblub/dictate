@@ -42,8 +42,8 @@ use std::io::ErrorKind;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tracing::{debug, warn};
-use wayland_client::backend::{ObjectId, WaylandError};
+use tracing::{debug, info, warn};
+use wayland_client::backend::WaylandError;
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::{wl_registry::WlRegistry, wl_seat::WlSeat};
 use wayland_client::{delegate_noop, event_created_child, Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum};
@@ -83,13 +83,45 @@ impl Drop for Secret {
 /// Was eine eigene Quelle anbietet: Typ → Inhalt, in der Reihenfolge des Anbietens
 pub type Items = Arc<Vec<(String, Arc<Secret>)>>;
 
-/// Eine Anfrage eines anderen Programms an eine eigene Quelle
-#[derive(Debug, Clone)]
-pub struct Send {
-    pub source: ObjectId,
-    pub mime: String,
-    pub at: Instant,
+/// Content of a clipboard that was saved before a paste: `None` = it was empty
+pub type Saved = Option<Vec<(String, Arc<Secret>)>>;
+
+/// The text of a paste is in the clipboard (`clip.rs`). Kept here because the events of its source fill it in, also while
+/// the output thread already does something else: what was in the clipboard before comes back only when nothing can fetch
+/// it by mistake any more
+pub struct Held {
+    pub src: ExtDataControlSourceV1,
+    /// What was in the clipboard before
+    pub saved: Saved,
+    pub offered: Instant,
+    /// When the `Ctrl+V` went out
+    pub sent: Option<Instant>,
+    /// Last fetch of a text type before the `Ctrl+V`: another program reads along (a clipboard history, xwayland-satellite)
+    pub before: Option<Instant>,
+    pub after: Receipt,
 }
+
+#[derive(Clone, Default)]
+pub struct Receipt(Arc<std::sync::Mutex<Option<Instant>>>);
+
+impl Receipt {
+    pub fn time(&self) -> Option<Instant> {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn confirm(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    }
+
+    fn transfer(&self, fd: OwnedFd, data: &[u8]) {
+        if serve(fd, data) {
+            self.confirm();
+        }
+    }
+}
+
+/// Typen, unter denen eigener Text angeboten wird
+pub const TEXT_TYPES: [&str; 4] = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "TEXT"];
 
 /// Höchstzahl gemerkter Typen eines Angebots; mehr gilt als abgeschnitten (dann wird nie eingefügt)
 const MAX_TYPES: usize = 256;
@@ -103,27 +135,6 @@ pub struct Offer {
     pub truncated: bool,
 }
 
-/// So viele Zeichen vor dem Cursor merkt sich die Ausgabe aus `surrounding_text`
-const BEFORE_CHARS: usize = 64;
-
-/// Die letzten [`BEFORE_CHARS`] Zeichen vor `cursor` (Byte-Versatz, auf eine Zeichengrenze gekürzt)
-fn tail_before(text: &str, cursor: u32) -> String {
-    let mut c = (cursor as usize).min(text.len());
-    while !text.is_char_boundary(c) {
-        c -= 1;
-    }
-    let before = &text[..c];
-    let skip = before.chars().count().saturating_sub(BEFORE_CHARS);
-    before.chars().skip(skip).collect()
-}
-
-/// Endet `before` mit dem Ende von `suffix` (höchstens [`BEFORE_CHARS`] Zeichen verglichen)?
-pub fn ends_with_tail(before: &str, suffix: &str) -> bool {
-    let n = suffix.chars().count();
-    let tail: String = suffix.chars().skip(n.saturating_sub(BEFORE_CHARS)).collect();
-    before.ends_with(&tail)
-}
-
 /// Zustand der Eingabemethode (doppelt gepuffert: gilt erst nach `done`)
 #[derive(Debug, Default, Clone, Copy)]
 struct ImState {
@@ -135,10 +146,6 @@ struct ImState {
 pub struct St {
     im_pending: ImState,
     im_now: ImState,
-    /// Text vor dem Cursor laut `surrounding_text` (höchstens [`BEFORE_CHARS`] Zeichen; nur im Speicher, nie geloggt):
-    /// daran sieht die Ausgabe, dass das Feld ein `commit` oder eine Taste verarbeitet hat
-    im_before_pending: Option<String>,
-    im_before: Option<String>,
     /// Zahl der `done` (Serial für `commit`)
     im_serial: u32,
     /// Mindestens ein `done` kam (die Eingabemethode ist am Sitz angenommen)
@@ -155,10 +162,8 @@ pub struct St {
     pub primary: Option<Offer>,
     pub primary_known: bool,
     pub primary_seq: u64,
-    /// Anfragen an eigene Quellen, seit dem letzten Leeren
-    pub sends: Vec<Send>,
-    /// Eigene Quellen, die `cancelled` bekamen (eine andere Auswahl gilt jetzt)
-    pub cancelled: Vec<ObjectId>,
+    /// The text of a paste is in the clipboard; `None` again when the old content is back or another program took over
+    pub held: Option<Held>,
     /// Zurückgelegte (Einfügen) oder kopierte (Copy der Textaktionen) Zwischenablage, die `dictate-ui` weiter bedient
     pub restored: Option<(ExtDataControlSourceV1, Items)>,
 }
@@ -176,20 +181,12 @@ impl Dispatch<ZwpInputMethodV2, ()> for St {
     fn event(st: &mut Self, _: &ZwpInputMethodV2, event: zwp_input_method_v2::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         use zwp_input_method_v2::Event;
         match event {
-            Event::Activate => {
-                st.im_pending = ImState { active: true, terminal: false };
-                st.im_before_pending = None;
-            }
-            Event::Deactivate => {
-                st.im_pending = ImState { active: false, terminal: false };
-                st.im_before_pending = None;
-            }
-            Event::SurroundingText { text, cursor, .. } => st.im_before_pending = Some(tail_before(&text, cursor)),
+            Event::Activate => st.im_pending = ImState { active: true, terminal: false },
+            Event::Deactivate => st.im_pending = ImState { active: false, terminal: false },
             Event::ContentType { purpose, .. } => st.im_pending.terminal = matches!(purpose, WEnum::Value(ContentPurpose::Terminal)),
             Event::Done => {
                 st.im_serial = st.im_serial.wrapping_add(1);
                 st.im_now = st.im_pending;
-                st.im_before = st.im_before_pending.clone();
                 st.im_seen_done = true;
                 debug!("input method done {}: active {}, terminal {}", st.im_serial, st.im_now.active, st.im_now.terminal);
             }
@@ -265,7 +262,14 @@ impl Dispatch<ExtDataControlSourceV1, Items> for St {
         use ext_data_control_source_v1::Event;
         match event {
             Event::Send { mime_type, fd } => {
-                st.sends.push(Send { source: src.id(), mime: mime_type.clone(), at: Instant::now() });
+                let receipt = st.held.as_mut().filter(|h| h.src == *src && TEXT_TYPES.contains(&mime_type.as_str())).and_then(|h| {
+                    if h.sent.is_none() {
+                        h.before = Some(Instant::now());
+                        None
+                    } else {
+                        Some(h.after.clone())
+                    }
+                });
                 let data = items.iter().find(|(m, _)| *m == mime_type).map(|(_, d)| d.clone());
                 debug!("clipboard: send of one type requested ({} bytes)", data.as_ref().map_or(0, |d| d.0.len()));
                 if let Some(d) = data {
@@ -277,7 +281,11 @@ impl Dispatch<ExtDataControlSourceV1, Items> for St {
                     }
                     // Im eigenen Thread: ein langsamer Leser hält die Ausgabe nie auf
                     let spawned = std::thread::Builder::new().name("clip-serve".into()).spawn(move || {
-                        serve(fd, &d.0);
+                        if let Some(receipt) = receipt {
+                            receipt.transfer(fd, &d.0);
+                        } else {
+                            serve(fd, &d.0);
+                        }
                         SERVING.fetch_sub(1, SeqCst);
                     });
                     if let Err(e) = spawned {
@@ -287,7 +295,11 @@ impl Dispatch<ExtDataControlSourceV1, Items> for St {
                 }
             }
             Event::Cancelled => {
-                st.cancelled.push(src.id());
+                if st.held.as_ref().is_some_and(|h| h.src == *src) {
+                    // Another program took the clipboard over before the old content was back: its content stays
+                    info!("clipboard: taken over by another program before restoring, left as is");
+                    st.held = None;
+                }
                 if st.restored.as_ref().is_some_and(|(s, _)| s == src) {
                     // Ein anderes Programm hat die Zwischenablage übernommen: Gesichertes freigeben (wird überschrieben)
                     debug!("clipboard: restored content replaced by another program");
@@ -301,7 +313,7 @@ impl Dispatch<ExtDataControlSourceV1, Items> for St {
 }
 
 /// Inhalt in die Pipe eines anderen Programms schreiben, mit Frist; danach schließen
-fn serve(fd: OwnedFd, data: &[u8]) {
+fn serve(fd: OwnedFd, data: &[u8]) -> bool {
     set_nonblocking(fd.as_raw_fd());
     let deadline = Instant::now() + SERVE_TIMEOUT;
     let mut off = 0;
@@ -309,7 +321,7 @@ fn serve(fd: OwnedFd, data: &[u8]) {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() || !poll_one(fd.as_fd(), libc::POLLOUT, left) {
             debug!("clipboard: reader too slow, gave up");
-            return;
+            return false;
         }
         // SAFETY: gültiger Deskriptor, Puffer ab `off` mit passender Länge
         let n = unsafe { libc::write(fd.as_raw_fd(), data[off..].as_ptr().cast(), data.len() - off) };
@@ -318,10 +330,14 @@ fn serve(fd: OwnedFd, data: &[u8]) {
             if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted {
                 continue;
             }
-            return;
+            return false;
+        }
+        if n == 0 {
+            return false;
         }
         off += n as usize;
     }
+    true
 }
 
 pub fn set_nonblocking(fd: RawFd) {
@@ -454,8 +470,6 @@ impl Wl {
         let Some(mgr) = &self.im_mgr else { return };
         self.st.im_pending = ImState::default();
         self.st.im_now = ImState::default();
-        self.st.im_before_pending = None;
-        self.st.im_before = None;
         self.st.im_serial = 0;
         self.st.im_seen_done = false;
         self.st.im_unavailable = false;
@@ -500,35 +514,12 @@ impl Wl {
         Ok(trips)
     }
 
-    /// Wartet höchstens `max`, bis das Feld meldet, dass der Text vor dem Cursor mit `suffix` endet (es hat ein `commit`
-    /// oder eine Taste verarbeitet). Eingabemethode und virtuelle Tastatur sind getrennte Wege ohne feste Reihenfolge:
-    /// unter Last kam ein `commit` vor einem zuvor gesendeten Shift+Return an (gemessen). `false`: Frist abgelaufen
-    /// oder das Feld meldet keinen Text (dann geht es ohne Bestätigung weiter)
-    pub fn im_wait_before(&mut self, suffix: &str, max: Duration) -> Result<bool, String> {
+    /// Waits at most `max` until the input method is active for the focused field; `false`: it is not
+    pub fn im_wait_active(&mut self, max: Duration) -> Result<bool, String> {
         let until = Instant::now() + max;
         loop {
-            if self.st.im_before.as_deref().is_some_and(|b| ends_with_tail(b, suffix)) {
-                return Ok(true);
-            }
-            if Instant::now() >= until || self.im.is_none() {
-                return Ok(false);
-            }
-            self.pump((Instant::now() + Duration::from_millis(10)).min(until))?;
-        }
-    }
-
-    /// Zahl der `done` bisher (für [`Wl::im_wait_done_after`])
-    pub fn im_serial(&self) -> u32 {
-        self.st.im_serial
-    }
-
-    /// Wartet höchstens `max` auf ein `done` nach `serial`: das Feld hat nach einer Taste seinen Zustand neu gemeldet.
-    /// Ein festes Ende des Texts taugt dafür nicht: GTK meldet nach Shift+Return neue `done`, aber keinen geänderten
-    /// Text vor dem Cursor (gemessen)
-    pub fn im_wait_done_after(&mut self, serial: u32, max: Duration) -> Result<bool, String> {
-        let until = Instant::now() + max;
-        loop {
-            if self.st.im_serial != serial {
+            self.pump(Instant::now())?;
+            if self.im_state().0 {
                 return Ok(true);
             }
             if Instant::now() >= until || self.im.is_none() {
@@ -593,7 +584,8 @@ impl Vkbd {
             return Ok(());
         }
         let vk = self.vk.as_ref().ok_or("virtual keyboard gone")?;
-        let mut text = map.to_xkb().into_bytes();
+        let upload = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let mut text = map.to_xkb(upload).into_bytes();
         text.push(0);
         let fd = memfd(&text)?;
         vk.keymap(1, fd.as_fd(), text.len() as u32);
@@ -691,17 +683,17 @@ fn memfd(data: &[u8]) -> Result<OwnedFd, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::net::UnixStream;
 
     #[test]
-    fn text_before_the_cursor() {
-        assert_eq!(tail_before("Grüße Welt", 7), "Grüße");
-        // Cursor mitten in einem Zeichen: auf die Grenze davor
-        assert_eq!(tail_before("äb", 1), "");
-        assert_eq!(tail_before("abc", 99), "abc");
-        let long = "x".repeat(100) + "Ende";
-        assert_eq!(tail_before(&long, long.len() as u32).chars().count(), BEFORE_CHARS);
-        assert!(ends_with_tail("Hallo Welt\n", "\n"));
-        assert!(ends_with_tail(&tail_before(&long, long.len() as u32), &long));
-        assert!(!ends_with_tail("Hallo", "Welt"));
+    fn regression_closed_reader_does_not_confirm_a_paste() {
+        let receipt = Receipt::default();
+        let (reader, writer) = UnixStream::pair().unwrap();
+        drop(reader);
+        receipt.transfer(writer.into(), b"text");
+        assert!(receipt.time().is_none());
+        let (_reader, writer) = UnixStream::pair().unwrap();
+        receipt.transfer(writer.into(), b"text");
+        assert!(receipt.time().is_some());
     }
 }

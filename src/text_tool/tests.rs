@@ -29,10 +29,13 @@
 //! owner check and the choice of the target (review of block 8, S1 and S4).
 
 use super::*;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::Arc;
+use std::time::Instant;
 
 const EXAMPLES: &str = include_str!("../../docs/interfaces/text.jsonl");
 
@@ -86,8 +89,11 @@ fn every_example_is_sent_and_read_as_the_examples_say() {
         let wait = Duration::from_secs(5);
         let outcome = if req["cmd"] == "rewrite" && req.get("text").is_some() {
             // dictation builds the rewrite request itself, naming the configuration file when the example does
-            let config = req.get("config").and_then(Value::as_str).map(Path::new);
-            rewrite_as(&sock, req["mode"].as_str().unwrap(), req["text"].as_str().unwrap(), config, wait, None).map(|t| json!({"text": t}))
+            let target = match req.get("config").and_then(Value::as_str) {
+                Some(config) => Target::Session { sock: sock.clone(), config: PathBuf::from(config) },
+                None => Target::Socket(sock.clone()),
+            };
+            target.rewrite(req["mode"].as_str().unwrap(), req["text"].as_str().unwrap(), wait, None).map(|t| json!({"text": t}))
         } else {
             // forwarded requests go out as the client sent them
             request(&sock, req, wait, None)
@@ -113,7 +119,7 @@ fn a_missing_socket_says_not_installed() {
     let dir = Dir::new();
     let e = rewrite(&dir.0.join("dictate-text.sock"), "clean", "hallo", Duration::from_secs(1), None).unwrap_err();
     assert_eq!(e, Failure::Missing);
-    assert_eq!(e.event_message(), format!("AI rewriting skipped, raw text typed: {MISSING}"));
+    assert_eq!(event_message(&e), format!("AI rewriting skipped, raw text typed: {MISSING}"));
 }
 
 #[test]
@@ -134,12 +140,18 @@ fn no_answer_in_time_says_so_and_a_cancel_returns_at_once() {
     assert!(started.elapsed() < Duration::from_millis(500));
     t.join().unwrap();
 
-    let t = fake(&sock_again(&dir), None);
+    // a cancel that is set before the call: nothing is sent (review of PR 110, second re-check); the fake never blocks
+    let l = UnixListener::bind(sock_again(&dir)).unwrap();
+    l.set_nonblocking(true).unwrap();
     let cancel: CancelFlag = Arc::new(AtomicBool::new(true));
     let started = Instant::now();
     assert_eq!(rewrite(&sock_again(&dir), "clean", "hallo", Duration::from_secs(5), Some(&cancel)).unwrap_err(), Failure::Cancelled);
     assert!(started.elapsed() < Duration::from_millis(200));
-    t.join().unwrap();
+    if let Ok((mut conn, _)) = l.accept() {
+        conn.set_nonblocking(true).unwrap();
+        let mut buf = [0u8; 64];
+        assert!(!matches!(std::io::Read::read(&mut conn, &mut buf), Ok(n) if n > 0), "a request was sent although the cancel was set");
+    }
 }
 
 fn sock_again(dir: &Dir) -> PathBuf {
@@ -148,14 +160,14 @@ fn sock_again(dir: &Dir) -> PathBuf {
 
 #[test]
 fn the_wait_is_the_ai_timeout_of_the_mode_plus_grace() {
-    let ai = dictate_ai::AiCfg { timeout_ms: 4000, ..Default::default() };
+    let ai = crate::config::AiCfg { timeout_ms: 4000, ..Default::default() };
     assert_eq!(rewrite_wait(&ai, "clean"), Duration::from_millis(4000) + GRACE);
-    assert_eq!(rewrite_wait(&ai, dictate_ai::REFINE_MODE), Duration::from_millis(20_000) + GRACE);
+    assert_eq!(rewrite_wait(&ai, crate::config::REFINE_MODE), Duration::from_millis(20_000) + GRACE);
 }
 
 #[test]
 fn nothing_goes_to_a_process_of_another_user() {
-    assert_eq!(Failure::OtherUser.event_message(), format!("AI rewriting skipped, raw text typed: {OTHER_USER}"));
+    assert_eq!(event_message(&Failure::OtherUser), format!("AI rewriting skipped, raw text typed: {OTHER_USER}"));
     // the real check runs on every connection: a program of this user passes it
     let dir = Dir::new();
     let sock = dir.0.join("dictate-text.sock");
@@ -241,7 +253,7 @@ fn a_target_that_is_off_sends_nothing_and_names_its_case() {
         let t = Target::Off(f.clone());
         assert_eq!(t.rewrite("clean", "hallo", Duration::from_secs(1), None), Err(f.clone()));
         assert_eq!(t.request(&json!({"cmd": "ai_models"}), Duration::from_secs(1), None), Err(f.clone()));
-        assert_eq!(f.event_message(), format!("AI rewriting skipped, raw text typed: {text}"));
+        assert_eq!(event_message(&f), format!("AI rewriting skipped, raw text typed: {text}"));
     }
 }
 

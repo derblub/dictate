@@ -38,9 +38,14 @@ crate e 'p = { path = "../p" }' '' 'q = { path = "../q" }'
 # f: q only for its build script, r only for its tests (no allow list: build edges count, dev edges do not)
 crate f '' '' 'r = { path = "../r" }' 'q = { path = "../q" }'
 crate p 'r = { path = "../r", optional = true }' 'f = ["dep:r"]'
+# The overlay must not reach AI configuration through another crate.
+crate dictate-settings 'bridge = { path = "../bridge" }' ''
+crate dictate-ui 'bridge = { path = "../bridge" }' ''
+crate bridge 'dictate-ai-config = { path = "../dictate-ai-config" }' ''
+crate dictate-ai-config '' ''
 crate q '' ''
 crate r '' ''
-printf '[workspace]\nresolver = "2"\nmembers = ["a", "b", "c", "d", "e", "f", "p", "q", "r"]\n' >"$fx/Cargo.toml"
+printf '[workspace]\nresolver = "2"\nmembers = ["a", "b", "c", "d", "e", "f", "p", "q", "r", "dictate-ui", "dictate-settings", "bridge", "dictate-ai-config"]\n' >"$fx/Cargo.toml"
 # same toolchain as the repository (rustup has no default toolchain in CI, the folder lies outside the repository)
 cp -- "$repo/rust-toolchain.toml" "$fx/"
 mkdir -p "$fx/scripts"
@@ -70,6 +75,12 @@ missing_policy() {
     failed=1
   fi
 }
+
+case_ "overlay: indirect AI configuration dependency" 1 "dictate-ui links dictate-ai-config" \
+  "$(awk '$1 == "dictate-ui" && $2 == "deny" && $3 == "dictate-ai-config"' "$repo/scripts/deps-policy.txt")"
+
+case_ "settings: indirect AI configuration dependency" 1 "dictate-settings links dictate-ai-config" \
+  "$(awk '$1 == "dictate-settings" && $2 == "deny" && $3 == "dictate-ai-config"' "$repo/scripts/deps-policy.txt")"
 
 # controls: a real edge fails, the sets are exact, a clean policy passes
 case_ "control: direct edge fails" 1 "feature set: no-default" 'b deny p'
@@ -106,6 +117,90 @@ case_ "allow: an unlisted dev-dependency fails" 1 "e links q (not in the allow l
 case_ "allow: an unlisted package behind an allowed one fails" 1 "e links r (not in the allow list of e; feature set: workspace)" $'e allow p\ne allow q'
 case_ "allow: an allow rule holds only in its set" 1 "e links r (not in the allow list of e; feature set: workspace)" $'e allow p\ne allow q\ne allow r default'
 case_ "allow: deny rules still hold next to an allow list" 1 "e links q (rule: e deny q; feature set: no-default)" $'e allow p\ne allow q\ne allow r\ne deny q'
+
+# deny-src (review of PR #104, N6): checks non-test, non-comment Rust sources under src/
+cat >"$fx/q/src/lib.rs" <<'RS'
+// std::net::TcpStream in a line comment does not count
+/* std::fs::read in a block comment does not count */
+pub fn ok() -> &'static str { "https://example.invalid" }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn uses_fs_in_tests_only() {
+        let _ = std::fs::read("ignored");
+    }
+}
+RS
+case_ "deny-src: comments and #[cfg(test)] mod tests pass" 0 "deps: ok" $'q deny-src std::net\nq deny-src std::fs'
+case_ "deny-src: --list prints source rules" 0 "q deny-src std::net (source)" 'q deny-src std::net' --list
+case_ "deny-src: feature set is rejected" 1 "takes no feature set" 'q deny-src std::net default'
+cat >"$fx/r/src/lib.rs" <<'RS'
+pub fn leak() {
+    let _ = std::net::TcpStream::connect("127.0.0.1:80");
+}
+RS
+case_ "deny-src: planted std::net fails with named rule" 1 "r source r/src/lib.rs:2 uses std::net (rule: r deny-src std::net)" 'r deny-src std::net'
+cat >"$fx/r/src/lib.rs" <<'RS'
+pub fn leak() {
+    let _ = std::fs::read("/etc/passwd");
+}
+RS
+case_ "deny-src: planted std::fs fails with named rule" 1 "r source r/src/lib.rs:2 uses std::fs (rule: r deny-src std::fs)" 'r deny-src std::fs'
+# code after the test module is scanned (review of block 10b-1, N2); braces in strings and chars of the module do not end it
+cat >"$fx/r/src/lib.rs" <<'RS'
+pub fn ok() {}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn braces_in_literals() {
+        let _ = ("}", '}', r#"}"#, "{ \" }");
+        let _ = std::fs::read("ignored");
+    }
+}
+
+pub fn leak() {
+    let _ = std::fs::read("/etc/passwd");
+}
+RS
+case_ "deny-src: planted std::fs after the test module fails" 1 "r source r/src/lib.rs:13 uses std::fs (rule: r deny-src std::fs)" 'r deny-src std::fs'
+# a test module in a file of its own (`#[cfg(test)] mod tests;`, as `dictate-palette` has): the file is not scanned, the code
+# after the declaration is, and a `tests.rs` that nothing declares as a test module is scanned like any other file
+cat >"$fx/r/src/lib.rs" <<'RS'
+pub fn ok() {}
+
+#[cfg(test)]
+mod tests;
+
+pub fn fine() {}
+RS
+cat >"$fx/r/src/tests.rs" <<'RS'
+#[test]
+fn uses_fs_in_tests_only() {
+    let _ = std::fs::read("ignored");
+}
+RS
+case_ "deny-src: a test module in a file of its own passes" 0 "deps: ok" 'r deny-src std::fs'
+cat >"$fx/r/src/lib.rs" <<'RS'
+pub fn ok() {}
+
+#[cfg(test)]
+mod tests;
+
+pub fn leak() {
+    let _ = std::fs::read("/etc/passwd");
+}
+RS
+case_ "deny-src: code after mod tests; is scanned" 1 "r source r/src/lib.rs:7 uses std::fs (rule: r deny-src std::fs)" 'r deny-src std::fs'
+cat >"$fx/r/src/lib.rs" <<'RS'
+pub fn ok() {}
+
+mod tests;
+RS
+case_ "deny-src: a tests.rs that is no test module is scanned" 1 "r source r/src/tests.rs:3 uses std::fs (rule: r deny-src std::fs)" 'r deny-src std::fs'
+rm -f "$fx/r/src/tests.rs"
+: >"$fx/r/src/lib.rs"
 
 [[ $failed -eq 0 ]] || { echo "FAILED: tests/deps/run.sh" >&2; exit 1; }
 echo "deps tests: ok"

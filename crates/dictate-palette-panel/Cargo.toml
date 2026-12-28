@@ -1,0 +1,38 @@
+# Copyright (C) 2026 Daniel Kurdoghlian
+# Pushing Pixels, Vienna <https://pushingpixels.at>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "dictate-palette-panel"
+description = "The command palette window and command executor for dictate-palette open"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# The library holds the parts without GTK (the automaton, the executor, the context and the address checks) for the unit
+# tests and for `tests/palette_ui_mirror.rs`; the binary `dictate-palette-panel` is `src/main.rs`.
+[lib]
+name = "dictate_palette_panel"
+path = "src/lib.rs"
+
+[[bin]]
+name = "dictate-palette-panel"
+path = "src/main.rs"
+
+[dependencies]
+dictate-gtk-kit = { path = "../dictate-gtk-kit" }
+dictate-gtk-panel = { path = "../dictate-gtk-panel" }
+dictate-guard = { path = "../dictate-guard" }
+dictate-socket = { path = "../dictate-socket" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+gtk = { package = "gtk4", version = "0.11.5", features = ["v4_24"] }
+async-channel = "2"
+niri-ipc = "=26.4.0"
+
+[dev-dependencies]
+# the guard of the test directories (`src/test_dir.rs`) registers an `atexit` function
+libc = "0.2"

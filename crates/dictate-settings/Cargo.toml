@@ -24,22 +24,26 @@ cuda = ["dictate-models/cuda"]
 onnx = ["dictate-models/onnx"]
 
 [dependencies]
-dictate-ai-config = { path = "../dictate-ai-config" }
-dictate-config = { path = "../dictate-config" }
+dictate-config-files = { path = "../dictate-config-files" }
 dictate-egui-kit = { path = "../dictate-egui-kit" }
 dictate-gtk-kit = { path = "../dictate-gtk-kit" }
 dictate-guard = { path = "../dictate-guard" }
-dictate-models = { path = "../dictate-models" }
-dictate-net = { path = "../dictate-net" }
+dictate-models = { path = "../dictate-models", features = ["verification"] }
+# `default-features = false`: its feature `cuda` would reach the catalogue of a window built without CUDA
+dictate-model-download = { path = "../dictate-model-download", default-features = false }
 dictate-protocol = { path = "../dictate-protocol" }
+# no core dump of the window
+dictate-socket = { path = "../dictate-socket" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 libc = "0.2"
 dirs = "7"
-url = "2"
-sha2 = "0.11"
 # Without `default_fonts` (U2, PLAN-lizenz.md): the window loads its fonts from the system (dictate-egui-kit)
 eframe = { version = "0.38", default-features = false, features = ["glow", "wayland", "clipboard"] }
 egui = { version = "0.38", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png"] }
+
+[dev-dependencies]
+dictate-model-download = { path = "../dictate-model-download", default-features = false, features = ["loopback-tests"] }
+sha2 = "0.11"

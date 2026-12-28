@@ -26,11 +26,14 @@
 
 //! Konfiguration aus `~/.config/dictate/config.toml`. Alle Schlüssel sind optional.
 //!
+//! Since phase 1, block 12 the settings may also stand in the new files next to it (`dictate.toml`, `ai.toml`, one file per
+//! tool): [`ConfigSet`] says which file holds which key. The path of `config.toml` keeps naming the configuration.
+//!
 //! Die TOML-Datei ist die einzige Quelle der Wahrheit. Gelesen wird über einen JSON-Wertebaum (so tragen
 //! Fehlermeldungen den Feldpfad, z. B. `ai.timeout_ms`), geschrieben über `toml_edit` (Kommentare des Users bleiben
 //! erhalten, es landen nur Schlüssel in der Datei, die vom Default abweichen oder schon dort stehen).
 
-pub mod actions;
+pub mod limits;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -41,16 +44,45 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use toml_edit::{DocumentMut, Item, Table};
+// the guard of the test directories, shared by the tests of every crate (only for tests, std only)
+#[cfg(test)]
+#[path = "../../../tests/test_dir/mod.rs"]
+mod test_dir;
+
+mod merge;
+pub mod migrate;
+pub mod window;
+
+pub use dictate_config_files::{ConfigSet, AI_OFF};
+use dictate_config_files::{File, Lock, OldLock, SCHEMA_VERSION, SECTIONS};
 
 /// Version des Konfigurationsschemas (`get_config` meldet sie).
 pub const SCHEMA: u32 = 2;
 
 /// Fehler beim Lesen oder Prüfen der Konfiguration, mit Feldpfad (`ai.timeout_ms`, `profiles[0].name`; leer = Datei).
+/// Neither part repeats what the file says: an API key pasted in the wrong place would otherwise end up in a reply and in
+/// the journal. A number may stand in the message, the name of a mode only as `shown_name` gives it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConfigError {
     pub field: String,
     pub msg: String,
 }
+
+/// A setting that a program saves has been changed in the file as well since the program read it, in another way
+/// ([`Config::save_request`]). Nothing was written. What stands there is not told, as with [`ConfigError`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChangedTwice {
+    pub field: String,
+    pub file: PathBuf,
+}
+
+impl fmt::Display for ChangedTwice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} holds another value by now, nothing saved", self.file.display())
+    }
+}
+
+impl std::error::Error for ChangedTwice {}
 
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -102,34 +134,14 @@ impl Default for FeaturesCfg {
             profiles: true,
             ai: false,
             actions: false,
-            pause_media: true,
+            pause_media: dictate_protocol::DEFAULT_PAUSE_MEDIA,
             preroll: false,
         }
     }
 }
 
 // `OverlayCfg` is the payload of the `overlay` event; it lives in `dictate-protocol` since phase 1, block 7
-pub use dictate_protocol::OverlayCfg;
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct TypingCfg {
-    pub delay_ms: u64,
-    /// Ersetzt den alten Top-Level-Schlüssel `trailing_space` (bleibt beim Lesen als Alias gültig)
-    pub trailing_space: bool,
-    /// Nur `dictate-ui` (Wayland): `paste` fügt außerhalb von Terminals über die Zwischenablage ein, wenn das Zielfeld
-    /// keine Eingabemethode aktiviert; `type` tippt dann immer (PLAN-wayland.md, Entscheidung 11).
-    pub output: String,
-    /// Nur `dictate-ui`: Wayland-`app_id`s, die nie über die Eingabemethode (T3) schreiben, sondern wie Programme ohne
-    /// sie behandelt werden (Ausnahmen zu Entscheidung 8; heute ist keins bekannt). Exakt, Groß/klein egal.
-    pub keyboard_only_app_ids: Vec<String>,
-}
-
-impl Default for TypingCfg {
-    fn default() -> Self {
-        TypingCfg { delay_ms: 12, trailing_space: true, output: "paste".into(), keyboard_only_app_ids: Vec::new() }
-    }
-}
+pub use dictate_protocol::{OverlayCfg, TypingCfg};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -155,24 +167,28 @@ pub struct VocabularyCfg {
     pub replacements: BTreeMap<String, String>,
 }
 
-pub use dictate_finish::ProfileCfg;
+pub use dictate_finish::{ProfileCfg, Region};
 
 // The AI configuration, the provider presets and the fixed prompts live in the leaf crate `dictate-ai-config` (phase 1,
 // block 3c, split from `dictate-ai` in block 8: this crate must not link the provider client and its network crates); the
 // old paths stay.
 pub use dictate_ai_config::{
-    ai_preset, builtin_mode, formality_line, is_superseded_mode_prompt, length_budget_note, parse_endpoint, refine_max_chars, refine_target_chars, with_guard,
-    with_length_budget, AiCfg, AiPreset, Endpoint, ADDRESS_AUTO, AI_PRESETS, ANTHROPIC_DEFAULT_MODEL, ASK_FRAME, BUDGET_STATED_PERCENT, BUILTIN_MODES,
-    FORMALITY, INPUT_GUARD, OLLAMA_DEFAULT_MODEL, PROMPT_CLEAN, PROMPT_EMAIL, PROMPT_REFINE, PROMPT_TO_DE, PROMPT_TO_EN, REFINE_GROWTH, REFINE_HARD_PERCENT,
-    REFINE_MODE,
+    ai_preset, builtin_mode, call_timeout_ms, field_label, formality_line, is_superseded_mode_prompt, length_budget_note, parse_endpoint, refine_max_chars,
+    refine_target_chars, with_guard, with_length_budget, AiCfg, AiPreset, Endpoint, ADDRESS_AUTO, AI_PRESETS, ANTHROPIC_DEFAULT_MODEL, ASK_FRAME,
+    BUDGET_STATED_PERCENT, BUILTIN_MODES, FORMALITY, INPUT_GUARD, OLLAMA_DEFAULT_MODEL, PROMPT_CLEAN, PROMPT_EMAIL, PROMPT_REFINE, PROMPT_TO_DE, PROMPT_TO_EN,
+    REFINE_GROWTH, REFINE_HARD_PERCENT, REFINE_MODE,
 };
+use dictate_ai_config::{is_key_model, refused, unknown_key, LineOf, Step};
 
-/// Obergrenze für `actions.max_chars`; das CLI liest die Markierung höchstens bis zur entsprechenden Bytezahl
-pub const ACTIONS_MAX_CHARS: usize = 30_000;
-/// Obergrenze für `actions.timeout_ms`
-pub const ACTIONS_MAX_TIMEOUT_MS: u64 = 120_000;
+// The catalogue of the built-in text actions, the default prompts of `actions.prompts` and the bounds of `[actions]` live in
+// `dictate-ai-config` (phase 1, block 9), so the program `dictate-actions` reads them without linking this crate; the old
+// paths stay (`dictate_config::actions::BUILTIN`, `dictate_config::ACTION_PROMPTS`).
+pub use dictate_ai_config::actions::{self, ACTIONS_MAX_CHARS, ACTIONS_MAX_TIMEOUT_MS, ACTION_PROMPTS};
 
-/// Textaktionen auf der Markierung (Katalog in `crate::actions`).
+// The selection limit on the wire must match the limit enforced by the actions server.
+const _: () = assert!(dictate_protocol::ACTIONS_MAX_CHARS == ACTIONS_MAX_CHARS);
+
+/// Textaktionen auf der Markierung (Katalog in `dictate_ai_config::actions`, ausgeführt von `dictate-actions`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ActionsCfg {
@@ -196,18 +212,6 @@ pub struct ActionsCfg {
     pub prompts: BTreeMap<String, String>,
 }
 
-/// Default system prompts of the built-in text actions (name, prompt), the default of [`ActionsCfg::prompts`]. The
-/// catalog of the actions (`crate::actions::BUILTIN`: key, label, output) takes name and prompt from here, in this
-/// order.
-pub const ACTION_PROMPTS: [(&str, &str); 6] = [
-    ("explain", "Explain the text clearly and concisely for a technically literate reader. Start with a one-sentence summary, then add only what is needed to understand it: key terms, context and implications. Use short paragraphs or a short list, no preamble."),
-    ("translate", "Translate the text: if it is German, into English; otherwise into German. Write idiomatic, grammatically flawless text as a native speaker would, and keep the meaning, tone and register; in German, choose \"du\" or \"Sie\" from the tone of the source and use it throughout. Keep names, product names, code, URLs, file names and numbers unchanged, and keep the line breaks. Output only the translation: no quotes, notes or explanations."),
-    ("rephrase", "Rephrase the text so it reads clearer and more natural. Keep the meaning, language, tone and roughly the length; fix grammar, spelling and punctuation. Keep names, code, URLs and numbers unchanged, and keep the line breaks. Output only the rephrased text: no quotes, notes or explanations."),
-    ("refine_prompt", PROMPT_REFINE),
-    ("analyze_error", "Analyze the error message or log output. Say briefly what went wrong, the most likely cause and how to fix it. To gather more information, suggest only read-only commands that inspect the system (status, logs, versions, listing files or settings); never suggest commands that change, delete, install or restart anything, describe such fixes in words instead. Be concise and use a short list."),
-    ("explain_code", "Explain what the code does, for a developer. Start with a one-sentence summary, then walk through the important parts in order and point out bugs, pitfalls and side effects. Quote identifiers exactly and do not rewrite the code. Be concise."),
-];
-
 impl Default for ActionsCfg {
     fn default() -> Self {
         ActionsCfg {
@@ -217,25 +221,7 @@ impl Default for ActionsCfg {
             secrets: "local_only".into(),
             language: String::new(),
             include_ai_modes: true,
-            terminal_classes: [
-                "Alacritty",
-                "kitty",
-                "XTerm",
-                "URxvt",
-                "st-256color",
-                "org.wezfurlong.wezterm",
-                "foot",
-                // Wayland-`app_id`s (dictate-ui unter niri; XWayland-Programme melden dort ihre X11-Klasse)
-                "footclient",
-                "com.mitchellh.ghostty",
-                "org.gnome.Console",
-                "org.gnome.Ptyxis",
-                "org.gnome.Terminal",
-                "org.kde.konsole",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
+            terminal_classes: dictate_protocol::default_terminals(),
             prompts: ACTION_PROMPTS.iter().map(|(name, prompt)| (name.to_string(), prompt.to_string())).collect(),
         }
     }
@@ -264,8 +250,8 @@ impl ActionsCfg {
 }
 
 /// Vorgaben für `palette.project_roots` und `palette.project_depth`. `config.rs` steht auch im Einstellungsfenster, das
-/// `crate::palette` nicht einbindet: die Quellen der Palette (`palette::sources::projects`) haben dieselben Werte, ein
-/// Test dort (`palette::service`) prüft, dass sie übereinstimmen.
+/// `dictate_palette` nicht einbindet: die Quellen der Palette (`dictate_palette::sources::projects`) haben dieselben Werte, ein
+/// Test dort (`dictate_palette::service`) prüft, dass sie übereinstimmen.
 pub const PALETTE_DEFAULT_ROOT: &str = "~";
 pub const PALETTE_DEFAULT_DEPTH: usize = 2;
 /// Vorgabe für `palette.web_search_url`: DuckDuckGo
@@ -275,19 +261,19 @@ pub const PALETTE_QUERY_PLACEHOLDER: &str = "{query}";
 /// Höchstzahl `palette.project_roots` (jede Wurzel kostet bei jeder Prüfung des Zwischenspeichers `stat`-Aufrufe)
 pub const PALETTE_MAX_ROOTS: usize = 32;
 /// Bereich von `palette.project_depth`: 1 = Repositories direkt unter der Wurzel, höchstens 4 Ebenen
-pub const PALETTE_DEPTH_RANGE: (usize, usize) = (1, 4);
+pub const PALETTE_DEPTH_RANGE: (usize, usize) = limits::PALETTE_DEPTH;
 /// Vorgabe für `palette.timeout_ms`: eine Absicht ist eine kurze Antwort (Haiku braucht etwa eine Sekunde), ein lokales
 /// Modell kann beim ersten Laden aber mehrere Sekunden brauchen
 pub const PALETTE_DEFAULT_TIMEOUT_MS: u64 = 8000;
 /// Bereich von `palette.timeout_ms`; das CLI wartet höchstens die Obergrenze plus eine Reserve
-pub const PALETTE_TIMEOUT_RANGE: (u64, u64) = (1000, 60_000);
+pub const PALETTE_TIMEOUT_RANGE: (u64, u64) = limits::PALETTE_TIMEOUT_MS;
 /// Höchstzahl der Einträge von `palette.terminal`, `palette.project_command`, `palette.clipboard_command` und
 /// `palette.emoji_command`
 pub const PALETTE_MAX_ARGV: usize = 32;
 /// Höchstlänge eines Eintrags der argv-Felder von `[palette]` in Bytes
 pub const PALETTE_MAX_ARG_BYTES: usize = 1024;
 
-/// Befehlspalette (`crate::palette`, `PLAN-palette.md`).
+/// Befehlspalette (`dictate-palette`, `PLAN-palette.md`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PaletteCfg {
@@ -317,7 +303,7 @@ pub struct PaletteCfg {
     pub project_command: Vec<String>,
     /// Verlauf der Zwischenablage (`show_widget clipboard_history`, argv, gestartet über niri wie ein Programm, etwa
     /// `["copyq", "toggle"]`); leer = automatisch Noctalia (`noctalia msg panel-toggle clipboard`). Wird das Programm
-    /// nicht gefunden, bietet die Palette die Anzeige nicht an (`palette::widgets`, `PLAN-lizenz.md` O6)
+    /// nicht gefunden, bietet die Palette die Anzeige nicht an (`dictate_palette::widgets`, `PLAN-lizenz.md` O6)
     pub clipboard_command: Vec<String>,
     /// Emoji-Wähler (`show_widget emoji`, argv wie [`PaletteCfg::clipboard_command`], etwa `["bemoji"]`); leer =
     /// automatisch rofi mit dem Plugin rofi-emoji (`rofi -modi emoji -show emoji`)
@@ -368,7 +354,7 @@ impl PaletteCfg {
                 return Err((Some(0), "must be a program, not an option".into()));
             }
             if first.contains('/') && !first.starts_with('/') {
-                return Err((Some(0), format!("must be a program name or an absolute path, got \"{first}\"")));
+                return Err((Some(0), "must be a program name or an absolute path".into()));
             }
             // „kitty -e“ in einem Eintrag: ein Programmname hat keinen Leerraum, jedes Argument steht für sich
             if !first.contains('/') && first.contains(char::is_whitespace) {
@@ -404,7 +390,7 @@ impl PaletteCfg {
             return Err("must not contain control characters".into());
         }
         if !(root.starts_with('/') || root == "~" || root.starts_with("~/")) {
-            return Err(format!("must be an absolute path or start with ~/, got \"{root}\""));
+            return Err("must be an absolute path or start with ~/".into());
         }
         Ok(())
     }
@@ -448,15 +434,15 @@ pub const DIAGNOSE_ANTHROPIC_DEFAULT_MODEL: &str = "claude-sonnet-5-5";
 /// Vorgabe und Bereich von `diagnose.timeout_ms`: ein großer Bericht und eine strukturierte Antwort brauchen länger als
 /// eine Textaktion
 pub const DIAGNOSE_DEFAULT_TIMEOUT_MS: u64 = 90_000;
-pub const DIAGNOSE_TIMEOUT_RANGE: (u64, u64) = (5_000, 300_000);
+pub const DIAGNOSE_TIMEOUT_RANGE: (u64, u64) = limits::DIAGNOSE_TIMEOUT_MS;
 /// Vorgabe und Bereich von `diagnose.report_kib` (dieselben Werte wie `diagnose::report::ReportBudget`, ein Test dort
 /// prüft es)
 pub const DIAGNOSE_DEFAULT_REPORT_KIB: usize = 48;
-pub const DIAGNOSE_REPORT_KIB_RANGE: (usize, usize) = (8, 192);
+pub const DIAGNOSE_REPORT_KIB_RANGE: (usize, usize) = limits::DIAGNOSE_REPORT_KIB;
 /// Vorgabe und Bereich von `diagnose.rounds` (Runden mit dem Modell je Sitzung: die erste und je eine nach bestätigten
 /// Prüfbefehlen)
 pub const DIAGNOSE_DEFAULT_ROUNDS: u32 = 3;
-pub const DIAGNOSE_ROUNDS_RANGE: (u32, u32) = (1, 5);
+pub const DIAGNOSE_ROUNDS_RANGE: (u32, u32) = limits::DIAGNOSE_ROUNDS;
 /// Höchstzahl `diagnose.ping_targets`
 pub const DIAGNOSE_MAX_PING_TARGETS: usize = 16;
 /// Längster Name eines Ping-Ziels (wie der Suchbegriff `PingTarget` der Probe `net_reach`)
@@ -540,7 +526,7 @@ impl PingTargetEntry {
                 && !label.starts_with('-')
                 && !label.ends_with('-');
             if !ok {
-                return Err(format!("must be an IP address or a host name (letters, digits and -, dot-separated), got \"{address}\""));
+                return Err("must be an IP address or a host name (letters, digits and -, dot-separated)".into());
             }
         }
         Ok(())
@@ -609,7 +595,7 @@ impl DiagnoseCfg {
         let name = &self.ping_targets[i].name;
         PingTargetEntry::check_name(name)?;
         if self.ping_targets[..i].iter().any(|o| o.name.eq_ignore_ascii_case(name)) {
-            return Err(format!("duplicate target name \"{name}\""));
+            return Err("duplicate target name".into());
         }
         Ok(())
     }
@@ -643,9 +629,79 @@ impl DiagnoseCfg {
     }
 }
 
+/// The value of `region` that follows the system locale (the default).
+pub const REGION_AUTO: &str = "auto";
+/// The values of `region`.
+pub const REGIONS: [&str; 4] = [REGION_AUTO, "DE", "AT", "CH"];
+
+/// The locale variables `region = "auto"` reads, strongest first. The region is about formats (numbers, currency, time,
+/// quotes, spelling), so the category of the formats counts, not the language of the messages (`LC_MESSAGES`): a
+/// system with English messages and Swiss formats is Swiss. `LC_MONETARY` is the one that carries the region of a
+/// "Formats" setting of a desktop; `LANG` is the fallback.
+pub const LOCALE_VARIABLES: [&str; 3] = ["LC_ALL", "LC_MONETARY", "LANG"];
+
+/// The first of [`LOCALE_VARIABLES`] that `get` knows and that is not empty, empty without any. A pure function so the
+/// order can be tested without touching the environment.
+pub fn locale_from(get: impl Fn(&str) -> Option<String>) -> String {
+    LOCALE_VARIABLES.iter().filter_map(|k| get(k)).find(|v| !v.trim().is_empty()).unwrap_or_default()
+}
+
+/// The locale this process runs in ([`locale_from`] on the environment). Only the locale names are read.
+pub fn system_locale() -> String {
+    locale_from(|k| std::env::var(k).ok())
+}
+
+/// The region of the system locale (`de_AT.UTF-8` → AT, `de_CH` → CH, anything else → DE).
+pub fn system_region() -> Region {
+    Region::from_locale(&system_locale())
+}
+
+/// Whether `auto` falls back to the time zone when no German locale is set. **On** (decision of 19.12.2026): a system
+/// in `Europe/Vienna` with an English locale writes Austrian forms, one in `Europe/Zurich` or `Europe/Vaduz` Swiss
+/// ones (see [`auto_region`]). A German locale always decides first.
+pub const TIMEZONE_FALLBACK: bool = true;
+
+/// The region of a time zone name: `Europe/Vienna` is Austria, `Europe/Zurich` and `Europe/Vaduz` are Switzerland
+/// (Liechtenstein writes without `ß` and pays in francs); every other zone says nothing.
+pub fn region_from_timezone(zone: &str) -> Option<Region> {
+    match zone.trim() {
+        "Europe/Vienna" => Some(Region::At),
+        "Europe/Zurich" | "Europe/Vaduz" => Some(Region::Ch),
+        _ => None,
+    }
+}
+
+/// The time zone of this system: `TZ` (a zone name, with or without a leading `:`), else the target of
+/// `/etc/localtime` below `zoneinfo/`. `None` when neither gives a name.
+pub fn system_timezone() -> Option<String> {
+    let from_env = std::env::var("TZ").ok().map(|v| v.trim().trim_start_matches(':').to_string()).filter(|v| !v.is_empty());
+    from_env.or_else(|| {
+        let target = std::fs::read_link("/etc/localtime").ok()?;
+        let target = target.to_string_lossy().into_owned();
+        target.split_once("zoneinfo/").map(|(_, zone)| zone.to_string())
+    })
+}
+
+/// The region `auto` stands for on this system: the locale, then the time zone ([`TIMEZONE_FALLBACK`]).
+pub fn system_auto_region() -> Region {
+    auto_region(&system_locale(), system_timezone().as_deref(), TIMEZONE_FALLBACK)
+}
+
+/// The region `auto` stands for. A German locale decides (`de_AT`, `de_CH`, `de_DE`); without one, with `fallback` on
+/// and a time zone that names a region, the zone decides; otherwise Germany. [`Config::region`] passes
+/// [`TIMEZONE_FALLBACK`] (on).
+pub fn auto_region(locale: &str, timezone: Option<&str>, fallback: bool) -> Region {
+    if fallback && !Region::is_german_locale(locale) {
+        if let Some(region) = timezone.and_then(region_from_timezone) {
+            return region;
+        }
+    }
+    Region::from_locale(locale)
+}
+
 /// Standard und Obergrenze für `max_gain_db` (Verstärkung leiser Eingänge, `gain.rs`)
 pub const DEFAULT_MAX_GAIN_DB: u32 = 30;
-pub const MAX_GAIN_DB_LIMIT: u32 = 40;
+pub const MAX_GAIN_DB_LIMIT: u32 = limits::MAX_GAIN_DB.1;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -653,6 +709,10 @@ pub struct Config {
     pub model: String,
     pub vad_model: String,
     pub language: String,
+    /// Region of the German voice commands and spelling (decision D5): `DE`, `AT`, `CH`, or `auto` (the default) for
+    /// the region of the system locale (`de_AT`, `de_CH`; without a German locale the time zone: `Europe/Vienna` is AT, `Europe/Zurich` and `Europe/Vaduz` CH; otherwise DE). `CH` writes `ss` for `ß`, Swiss quotes and
+    /// numbers; `AT` and `CH` add their own command words. Read it with [`Config::region`].
+    pub region: String,
     /// Pulse-Quelle, leer = Default
     pub source: String,
     /// Höchste automatische Verstärkung leiser Eingänge vor VAD und Whisper in dB, 0 = aus (`gain.rs`)
@@ -669,6 +729,11 @@ pub struct Config {
     /// Längste Aufnahme in Sekunden, danach wie `stop`; 0 = unbegrenzt
     pub max_listen_s: u64,
     pub initial_prompt: String,
+    /// Whisper only: put the neutral example sentence of the German command words (`dictate_finish::vocabulary::COMMAND_PROMPT`,
+    /// P3 of `PLAN-german-commands.md`, decision D12) in front of the prompt, for German dictation. Off (decision Daniel,
+    /// 19.12.2026), also for existing files without the key: it lifts the commands Whisper writes as marks but makes
+    /// read-aloud text slightly worse. Parakeet takes no prompt and ignores it.
+    pub command_prompt: bool,
     pub blocklist: Vec<String>,
     /// Spendenlink für die Support-Seite
     pub support_url: String,
@@ -690,31 +755,7 @@ pub use dictate_models::{
     SILERO_VAD_FILE, SILERO_VAD_ID, WHISPER_DEFAULT_ID,
 };
 
-fn default_model_entry_path(name: &str) -> String {
-    if dirs::data_dir().is_some_and(|dir| dirs::home_dir().is_some_and(|home| dir == home.join(".local/share"))) {
-        format!("~/.local/share/dictate/models/{name}")
-    } else {
-        models_dir().join(name).display().to_string()
-    }
-}
-
-/// Standardmodell der gebauten Fassung. Explizite Pfade in der Konfiguration gehen vor.
-pub fn default_model() -> String {
-    if default_model_id() == PARAKEET_INT8_ID {
-        parakeet_int8_path().display().to_string()
-    } else {
-        default_model_entry_path("ggml-large-v3-turbo-q5_0.bin")
-    }
-}
-
-/// Lege das für Parakeet ebenfalls benötigte VAD-Modell zum Katalogordner.
-pub fn default_vad_model() -> String {
-    if default_model_id() == PARAKEET_INT8_ID {
-        models_dir().join(SILERO_VAD_FILE).display().to_string()
-    } else {
-        default_model_entry_path(SILERO_VAD_FILE)
-    }
-}
+pub use dictate_models::{default_model, default_vad_model};
 
 impl Default for Config {
     fn default() -> Self {
@@ -722,6 +763,7 @@ impl Default for Config {
             model: default_model(),
             vad_model: default_vad_model(),
             language: "de".into(),
+            region: REGION_AUTO.into(),
             source: String::new(),
             max_gain_db: DEFAULT_MAX_GAIN_DB,
             threads: 4,
@@ -732,6 +774,7 @@ impl Default for Config {
             final_beam_size: 1,
             max_listen_s: 120,
             initial_prompt: String::new(),
+            command_prompt: false,
             blocklist: [
                 "Vielen Dank.",
                 "Vielen Dank fürs Zuschauen.",
@@ -778,6 +821,18 @@ impl ReloadKind {
 }
 
 /// Modell-, VAD-, Sprach- und Thread-Änderungen erfordern ein neues Laden des Modells, alles andere gilt sofort.
+/// `region` is written the way it is spoken: `ch`, ` At ` and `AUTO` are the values `CH`, `AT` and `auto`. Anything
+/// else is left for [`Config::validate`] to reject.
+fn normalize_region(v: &mut Value) {
+    let Some(Value::String(region)) = v.get_mut("region") else { return };
+    let trimmed = region.trim();
+    if trimmed.eq_ignore_ascii_case(REGION_AUTO) {
+        *region = REGION_AUTO.to_string();
+    } else if let Some(r) = Region::from_code(trimmed) {
+        *region = r.code().to_string();
+    }
+}
+
 pub fn reload_kind(old: &Config, new: &Config) -> ReloadKind {
     if old.model != new.model || old.vad_model != new.vad_model || old.language != new.language || old.threads != new.threads {
         ReloadKind::Model
@@ -786,22 +841,68 @@ pub fn reload_kind(old: &Config, new: &Config) -> ReloadKind {
     }
 }
 
+/// Held while the settings of dictation are saved
+enum SaveLock {
+    /// `dictate.toml` is the file to write
+    Own(Lock),
+    /// The old file is, as long as there is no `dictate.toml`. `None`: it cannot be locked ([`ConfigSet::lock_old`])
+    Old(#[allow(dead_code)] Option<OldLock>),
+}
+
 impl Config {
     /// Standardpfad der Konfigurationsdatei.
     pub fn default_path() -> PathBuf {
         dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("dictate/config.toml")
     }
 
-    /// Lädt die Datei; fehlt sie, gelten die Defaults. `path = None` nimmt den Standardpfad.
+    /// Lädt die Datei; fehlt sie, gelten die Defaults. `path = None` nimmt den Standardpfad. The new files next to it take
+    /// the place of their sections ([`ConfigSet`]); the file of a tool is not read here, its section has the defaults then. A
+    /// `dictate.toml` that a program has written and that is gone is an error: the old file holds what the user has replaced.
     pub fn load(path: Option<&Path>) -> Result<Config> {
-        let explicit = path.is_some();
         let p = path.map(Path::to_path_buf).unwrap_or_else(Config::default_path);
-        match std::fs::read_to_string(&p) {
-            Ok(s) => Config::from_toml(&s).with_context(|| format!("parsing {}", p.display())),
-            // Fehlt eine ausdrücklich angegebene Datei, ist das ein Fehler
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !explicit => Ok(Config::default()),
-            Err(e) => Err(e).with_context(|| format!("reading {}", p.display())),
+        // Fehlt eine ausdrücklich angegebene Datei, ist das ein Fehler
+        if path.is_some() && !ConfigSet::of(&p).has(File::Dictate) && !ConfigSet::of(&p).lost(File::Dictate) {
+            std::fs::metadata(&p).with_context(|| format!("reading {}", p.display()))?;
         }
+        Config::load_or_default(&p)
+    }
+
+    /// [`Config::load`] for a file that may be missing: then the defaults apply.
+    pub fn load_or_default(path: &Path) -> Result<Config> {
+        Config::from_set(&ConfigSet::of(path), None)
+    }
+
+    /// The configuration of `set`, with `text` in the place of the file of dictation if there is one.
+    fn from_set(set: &ConfigSet, text: Option<&str>) -> Result<Config> {
+        let own_files = [File::Dictate].into_iter().chain(SECTIONS);
+        if text.is_none() && !own_files.into_iter().any(|f| set.has(f) || set.lost(f)) {
+            // nobody has new files: read the old one as ever, with the same messages
+            return match std::fs::read_to_string(set.base()) {
+                Ok(s) => Config::from_toml(&s).with_context(|| format!("parsing {}", set.base().display())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+                Err(e) => Err(e).with_context(|| format!("reading {}", set.base().display())),
+            };
+        }
+        let own = set.has(File::Dictate).then_some(File::Dictate);
+        let mut composed = set.for_dictation(text.map(|t| (own, t))).map_err(anyhow::Error::msg)?;
+        // the window of a tool may remove a mode that a profile still names: dictation goes on, and an AI call with that mode
+        // answers that it is unknown
+        let elsewhere = composed.has(File::Ai) || composed.ai_off.is_some();
+        if let Some(section) = composed.doc.get("ai").filter(|_| composed.has(File::Ai)) {
+            // Check the separate section in isolation. A bad dictation setting must still stop the load.
+            let ai = serde_json::to_value(section)?;
+            if dictate_ai_config::ai_section(Some(ai), &|key| composed.line_of(key)).is_err() {
+                composed.doc.remove("ai");
+                composed.ai_off = Some("AI is off because ai.toml contains invalid settings. Correct the file".into());
+            }
+        }
+        let mut config = Config::from_table(std::mem::take(&mut composed.doc), &|_| elsewhere, &|key| composed.line_of(key)).map_err(|e| {
+            let home = e.downcast_ref::<ConfigError>().map_or_else(|| set.dictation_file(), |c| set.home_of(&c.field));
+            e.context(format!("parsing {}", home.display()))
+        })?;
+        // the default mode is lost as well, so a dictation would not even ask for a correction: the daemon says it instead
+        config.ai.off = composed.ai_off.take().map(|why| format!("{why}, then restart dictation"));
+        Ok(config)
     }
 
     /// TOML lesen und prüfen. Fehler tragen den Feldpfad (`ConfigError` im anyhow-Fehler).
@@ -812,27 +913,40 @@ impl Config {
     /// (so schrieb sie das Einstellungsfenster bis Oktober 2026), liest sich daher gleich; Einträge, die wortgleich
     /// der heutigen Vorgabe sind, entfallen beim nächsten Speichern.
     pub fn from_toml(s: &str) -> Result<Config> {
-        let v: toml::Value = toml::from_str(s)?;
+        Config::from_table(dictate_config_files::parse(s).map_err(anyhow::Error::msg)?, &|_| false, &|key| dictate_config_files::line_of(s, key))
+    }
+
+    /// `unknown_mode_ok`: whether this profile may name a mode that `[ai.modes]` does not have. `line_of`: the line of a key in
+    /// the file that `v` comes from.
+    fn from_table(v: toml::Table, unknown_mode_ok: &dyn Fn(&ProfileCfg) -> bool, line_of: LineOf) -> Result<Config> {
         let mut json = serde_json::to_value(v).context("converting TOML")?;
         expand_modes(&mut json)?;
-        Ok(Config::from_value(json)?)
+        Ok(Config::from_value_in(json, unknown_mode_ok, line_of)?)
     }
 
     /// Aus einem JSON-Wertebaum (`get_config`/`set_config`, TOML-Zwischenform nach [`expand_modes`]); fehlende
     /// Schlüssel gelten als Default, der alte Top-Level-Schlüssel `trailing_space` als Alias für
     /// `typing.trailing_space`. `ai.modes` ist hier die vollständige Liste der Modi; fehlende eingebaute Aktions-
     /// Prompts werden mit der Vorgabe ergänzt (Aktionen lassen sich nicht entfernen).
-    pub fn from_value(mut v: Value) -> Result<Config, ConfigError> {
+    pub fn from_value(v: Value) -> Result<Config, ConfigError> {
+        Config::from_value_in(v, &|_| false, &|_| None)
+    }
+
+    fn from_value_in(mut v: Value, unknown_mode_ok: &dyn Fn(&ProfileCfg) -> bool, line_of: LineOf) -> Result<Config, ConfigError> {
         migrate_alias(&mut v);
+        normalize_region(&mut v);
         fill_action_prompts(&mut v);
         let c: Config = serde_path_to_error::deserialize(v).map_err(|e| {
-            let path = e.path().to_string();
-            // bei unbekannten Schlüsseln steht der Schlüssel selbst schon im Pfad
-            let field = if path == "." { String::new() } else { path };
-            let msg = e.inner().to_string();
-            ConfigError { field, msg }
+            use serde_path_to_error::Segment;
+            let steps = e.path().iter().map(|s| match s {
+                Segment::Seq { index } => Step::Index(*index),
+                Segment::Map { key } | Segment::Enum { variant: key } => Step::Name(key),
+                Segment::Unknown => Step::Unknown,
+            });
+            let e = refused(&steps.collect::<Vec<_>>(), &e.inner().to_string(), line_of);
+            ConfigError { field: e.field, msg: e.msg }
         })?;
-        c.validate()?;
+        c.validate_in(unknown_mode_ok, line_of)?;
         Ok(c)
     }
 
@@ -843,7 +957,11 @@ impl Config {
 
     /// Prüft Wertebereiche und Querverweise; der Fehler nennt den Feldpfad.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        fn range<T: PartialOrd + fmt::Display>(field: &str, v: T, lo: T, hi: T) -> Result<(), ConfigError> {
+        self.validate_in(&|_| false, &|_| None)
+    }
+
+    fn validate_in(&self, unknown_mode_ok: &dyn Fn(&ProfileCfg) -> bool, line_of: LineOf) -> Result<(), ConfigError> {
+        fn range<T: PartialOrd + fmt::Display>(field: &str, v: T, (lo, hi): (T, T)) -> Result<(), ConfigError> {
             if v < lo || v > hi {
                 return err(field, format!("must be between {lo} and {hi}, got {v}"));
             }
@@ -851,7 +969,7 @@ impl Config {
         }
         fn one_of(field: &str, v: &str, allowed: &[&str]) -> Result<(), ConfigError> {
             if !allowed.contains(&v) {
-                return err(field, format!("must be one of {}, got \"{v}\"", allowed.join(", ")));
+                return err(field, format!("must be one of {}", allowed.join(", ")));
             }
             Ok(())
         }
@@ -872,16 +990,17 @@ impl Config {
             return err("vad_model", "must not be empty");
         }
         if !lang_ok(&self.language) {
-            return err("language", format!("must be \"auto\" or a language code like \"de\", got \"{}\"", self.language));
+            return err("language", "must be \"auto\" or a language code like \"de\"");
         }
-        range("threads", self.threads, 1, 64)?;
-        range("max_gain_db", self.max_gain_db, 0, MAX_GAIN_DB_LIMIT)?;
-        range("step_ms", self.step_ms, 20, 5000)?;
-        range("commit_silence_ms", self.commit_silence_ms, 100, 10_000)?;
-        range("max_phrase_ms", self.max_phrase_ms, 2000, 60_000)?;
-        range("idle_unload_s", self.idle_unload_s, 0, 604_800)?;
-        range("final_beam_size", self.final_beam_size, 1, 8)?;
-        range("max_listen_s", self.max_listen_s, 0, 86_400)?;
+        one_of("region", &self.region, &REGIONS)?;
+        range("threads", self.threads, limits::THREADS)?;
+        range("max_gain_db", self.max_gain_db, limits::MAX_GAIN_DB)?;
+        range("step_ms", self.step_ms, limits::STEP_MS)?;
+        range("commit_silence_ms", self.commit_silence_ms, limits::COMMIT_SILENCE_MS)?;
+        range("max_phrase_ms", self.max_phrase_ms, limits::MAX_PHRASE_MS)?;
+        range("idle_unload_s", self.idle_unload_s, limits::IDLE_UNLOAD_S)?;
+        range("final_beam_size", self.final_beam_size, limits::FINAL_BEAM_SIZE)?;
+        range("max_listen_s", self.max_listen_s, limits::MAX_LISTEN_S)?;
         if self.initial_prompt.chars().count() > 4000 {
             return err("initial_prompt", "must not be longer than 4000 characters");
         }
@@ -895,21 +1014,21 @@ impl Config {
         }
 
         one_of("overlay.position", &self.overlay.position, &["bottom", "top"])?;
-        range("overlay.max_width", self.overlay.max_width, 120, 7680)?;
+        range("overlay.max_width", self.overlay.max_width, limits::OVERLAY_MAX_WIDTH)?;
         if !self.overlay.opacity.is_finite() {
             return err("overlay.opacity", "must be a number between 0 and 1");
         }
-        range("overlay.opacity", self.overlay.opacity, 0.0, 1.0)?;
-        range("overlay.bottom_margin", self.overlay.bottom_margin, 0, 4000)?;
-        range("typing.delay_ms", self.typing.delay_ms, 0, 1000)?;
+        range("overlay.opacity", self.overlay.opacity, limits::OVERLAY_OPACITY)?;
+        range("overlay.bottom_margin", self.overlay.bottom_margin, limits::OVERLAY_BOTTOM_MARGIN)?;
+        range("typing.delay_ms", self.typing.delay_ms, limits::TYPING_DELAY_MS)?;
         one_of("typing.output", &self.typing.output, &["paste", "type"])?;
         for (i, c) in self.typing.keyboard_only_app_ids.iter().enumerate() {
             if c.trim().is_empty() {
                 return err(format!("typing.keyboard_only_app_ids[{i}]"), "must not be empty");
             }
         }
-        range("history.max_entries", self.history.max_entries, 1, 100_000)?;
-        range("history.retention_days", self.history.retention_days as usize, 0, 3650)?;
+        range("history.max_entries", self.history.max_entries, limits::HISTORY_MAX_ENTRIES)?;
+        range("history.retention_days", self.history.retention_days, limits::HISTORY_RETENTION_DAYS)?;
 
         for (i, t) in self.vocabulary.terms.iter().enumerate() {
             if t.trim().is_empty() {
@@ -926,11 +1045,11 @@ impl Config {
         self.ai.check().map_err(|e| ConfigError { field: e.field, msg: e.msg })?;
 
         let a = &self.actions;
-        range("actions.timeout_ms", a.timeout_ms, 1000, ACTIONS_MAX_TIMEOUT_MS)?;
-        range("actions.max_chars", a.max_chars, 100, ACTIONS_MAX_CHARS)?;
+        range("actions.timeout_ms", a.timeout_ms, limits::ACTIONS_TIMEOUT_MS)?;
+        range("actions.max_chars", a.max_chars, limits::ACTIONS_CHARS)?;
         one_of("actions.secrets", &a.secrets, &["local_only", "block"])?;
         if !a.language.is_empty() && !lang_ok(&a.language) {
-            return err("actions.language", format!("must be empty, \"auto\" or a language code, got \"{}\"", a.language));
+            return err("actions.language", "must be empty, \"auto\" or a language code");
         }
         for (i, c) in a.terminal_classes.iter().enumerate() {
             if c.trim().is_empty() {
@@ -940,7 +1059,7 @@ impl Config {
         for (name, text) in &a.prompts {
             if !ACTION_PROMPTS.iter().any(|(n, _)| n == name) {
                 let known: Vec<&str> = ACTION_PROMPTS.iter().map(|(n, _)| *n).collect();
-                return err("actions.prompts", format!("unknown action \"{name}\" (known: {})", known.join(", ")));
+                return err("actions.prompts", unknown_key("action", name, &known, line_of(&["actions", "prompts", name])));
             }
             if text.trim().is_empty() {
                 return err(format!("actions.prompts.{name}"), "must not be empty");
@@ -948,7 +1067,7 @@ impl Config {
         }
 
         let pal = &self.palette;
-        range("palette.project_depth", pal.project_depth, PALETTE_DEPTH_RANGE.0, PALETTE_DEPTH_RANGE.1)?;
+        range("palette.project_depth", pal.project_depth, PALETTE_DEPTH_RANGE)?;
         if pal.project_roots.len() > PALETTE_MAX_ROOTS {
             return err("palette.project_roots", format!("at most {PALETTE_MAX_ROOTS} roots, got {}", pal.project_roots.len()));
         }
@@ -960,7 +1079,7 @@ impl Config {
         if let Err(m) = PaletteCfg::check_search_url(&pal.web_search_url) {
             return err("palette.web_search_url", m);
         }
-        range("palette.timeout_ms", pal.timeout_ms, PALETTE_TIMEOUT_RANGE.0, PALETTE_TIMEOUT_RANGE.1)?;
+        range("palette.timeout_ms", pal.timeout_ms, PALETTE_TIMEOUT_RANGE)?;
         if pal.model.chars().any(char::is_control) {
             return err("palette.model", "must not contain control characters");
         }
@@ -981,9 +1100,9 @@ impl Config {
         if d.model.chars().any(char::is_control) {
             return err("diagnose.model", "must not contain control characters");
         }
-        range("diagnose.timeout_ms", d.timeout_ms, DIAGNOSE_TIMEOUT_RANGE.0, DIAGNOSE_TIMEOUT_RANGE.1)?;
-        range("diagnose.report_kib", d.report_kib, DIAGNOSE_REPORT_KIB_RANGE.0, DIAGNOSE_REPORT_KIB_RANGE.1)?;
-        range("diagnose.rounds", d.rounds, DIAGNOSE_ROUNDS_RANGE.0, DIAGNOSE_ROUNDS_RANGE.1)?;
+        range("diagnose.timeout_ms", d.timeout_ms, DIAGNOSE_TIMEOUT_RANGE)?;
+        range("diagnose.report_kib", d.report_kib, DIAGNOSE_REPORT_KIB_RANGE)?;
+        range("diagnose.rounds", d.rounds, DIAGNOSE_ROUNDS_RANGE)?;
         if let Err(m) = DiagnoseCfg::check_temp_log_dir(&d.temp_log_dir) {
             return err("diagnose.temp_log_dir", m);
         }
@@ -1002,7 +1121,7 @@ impl Config {
                 return err(at("name"), "must not be empty");
             }
             if self.profiles[..i].iter().any(|q| q.name.eq_ignore_ascii_case(&p.name)) {
-                return err(at("name"), format!("duplicate profile name \"{}\"", p.name));
+                return err(at("name"), "duplicate profile name");
             }
             for (j, c) in p.match_class.iter().enumerate() {
                 if c.trim().is_empty() {
@@ -1011,10 +1130,10 @@ impl Config {
             }
             one_of(&at("punctuation"), &p.punctuation, &["keep", "strip"])?;
             if !p.language.is_empty() && !lang_ok(&p.language) {
-                return err(at("language"), format!("must be empty, \"auto\" or a language code, got \"{}\"", p.language));
+                return err(at("language"), "must be empty, \"auto\" or a language code");
             }
-            if !p.ai_mode.is_empty() && !self.ai.modes.contains_key(&p.ai_mode) {
-                return err(at("ai_mode"), format!("unknown mode \"{}\" (see [ai.modes])", p.ai_mode));
+            if !p.ai_mode.is_empty() && !self.ai.modes.contains_key(&p.ai_mode) && !unknown_mode_ok(p) {
+                return err(at("ai_mode"), "unknown mode (see [ai.modes])");
             }
             if p.model.chars().any(char::is_control) {
                 return err(at("model"), "must not contain control characters");
@@ -1038,13 +1157,24 @@ impl Config {
     /// Das Speichern prüft [`Config::validate_save`], das zusätzlich die Wahl eines Modells ablehnt, das diese Fassung
     /// nicht ausführen kann.
     pub fn validate_new(&self) -> Result<(), ConfigError> {
+        self.validate_ai(None)
+    }
+
+    /// [`Config::validate_new`] next to `current`, the settings in effect: an address of an older version that is refused today
+    /// ([`AiCfg::check_address`]) stops only a change of itself, and so do a key in the place of a model and a missing model. AI does
+    /// not work with it and says why.
+    fn validate_ai(&self, current: Option<&Config>) -> Result<(), ConfigError> {
+        let check_model = |model: &str, old: &dyn Fn(&Config) -> &str| match self.ai.check_model(model) {
+            Err(_) if is_key_model(model) && current.is_some_and(|c| old(c).trim() == model.trim()) => Ok(None),
+            checked => checked,
+        };
         if self.palette.enabled {
-            if let Err(m) = self.ai.check_model(&self.palette.model) {
+            if let Err(m) = check_model(&self.palette.model, &|c| &c.palette.model) {
                 return err("palette.model", m);
             }
         }
         if self.diagnose.enabled {
-            if let Err(m) = self.ai.check_model(&self.diagnose.model) {
+            if let Err(m) = check_model(&self.diagnose.model, &|c| &c.diagnose.model) {
                 return err("diagnose.model", m);
             }
         }
@@ -1052,18 +1182,23 @@ impl Config {
             return Ok(());
         }
         let ai = &self.ai;
-        if ai.effective_model().is_empty() {
+        if current.is_none_or(|c| c.ai.endpoint.trim() != ai.endpoint.trim()) {
+            ai.check_address().or_else(|m| err("ai.endpoint", m))?;
+        }
+        // a file without the model of a server that has no default loads, and its AI answers with that reason
+        let missing_before = |c: &Config| c.ai == *ai && (c.features.ai, c.features.actions) == (self.features.ai, self.features.actions);
+        if ai.effective_model().is_empty() && !current.is_some_and(missing_before) {
             return err("ai.model", format!("is required: {} has no default model, enter the name of one of its models", ai.server_name()));
         }
-        if let Err(m) = ai.check_model(ai.effective_model()) {
+        if let Err(m) = check_model(ai.effective_model(), &|c| c.ai.effective_model()) {
             return err("ai.model", m);
         }
         for (name, model) in &ai.mode_models {
-            if let Err(m) = ai.check_model(model) {
-                return err(format!("ai.mode_models.{name}"), m);
+            if let Err(m) = check_model(model, &|c| c.ai.mode_models.get(name).map_or("", String::as_str)) {
+                return err(ai.mode_model_field(name), m);
             }
         }
-        if let Err(m) = ai.check_model(&self.actions.model) {
+        if let Err(m) = check_model(&self.actions.model, &|c| &c.actions.model) {
             return err("actions.model", m);
         }
         Ok(())
@@ -1076,7 +1211,11 @@ impl Config {
     /// anderes Modell gewählt ist. Den Grund zeigt das Einstellungsfenster am Modell und der Start meldet ihn.
     /// `validate` prüft das nicht, weil es auch beim Laden läuft und eine ältere Datei weiter laden muss.
     pub fn validate_save(&self, current: Option<&Config>) -> Result<(), ConfigError> {
-        self.validate_new()?;
+        self.validate_ai(current)?;
+        self.validate_speech_models(current)
+    }
+
+    fn validate_speech_models(&self, current: Option<&Config>) -> Result<(), ConfigError> {
         let chosen = self.model_path();
         if !onnx_available() && is_parakeet_path(&chosen) && current.is_none_or(|c| c.model_path() != chosen) {
             return err("model", no_onnx_message());
@@ -1100,6 +1239,46 @@ impl Config {
         Ok(())
     }
 
+    /// The settings `v` that a user wants to save to the configuration at `path` (`None`: nowhere), checked against the ones in
+    /// effect, `current` (`None`: unknown). Once `ai.toml` exists, the window of a tool changes it without dictation: a mode
+    /// that a profile names and a model that a tool uses may be missing there. That blocks only a change of these settings.
+    /// Switching AI off is never blocked.
+    pub fn from_request(v: Value, current: Option<&Config>, path: Option<&Path>) -> Result<Config, ConfigError> {
+        let ai_elsewhere = |p: &Path| ConfigSet::of(p).has(File::Ai) || ConfigSet::of(p).lost(File::Ai);
+        let known = current.filter(|_| path.is_some_and(ai_elsewhere));
+        let mut c =
+            Config::from_value_in(v, &|p| known.is_some_and(|k| k.profiles.iter().any(|old| old.name == p.name && old.ai_mode == p.ai_mode)), &|_| None)?;
+        // in no request, and no change of the settings
+        c.ai.off = current.and_then(|k| k.ai.off.clone());
+        if known.is_some_and(|k| k.ai_choices() == c.ai_choices()) || current.is_some_and(|k| c.only_switches_ai_off(k)) {
+            c.validate_speech_models(current)?;
+        } else {
+            c.validate_save(current)?;
+        }
+        if let (Some(current), Some(path)) = (current, path) {
+            c.check_ours(current, path)?;
+        }
+        Ok(c)
+    }
+
+    /// Everything that [`Config::validate_new`] looks at.
+    fn ai_choices(&self) -> impl PartialEq + '_ {
+        (self.ai_switches(), &self.ai, &self.actions.model, &self.palette.model, &self.diagnose.model)
+    }
+
+    /// Everything that uses AI.
+    fn ai_switches(&self) -> [bool; 4] {
+        [self.features.ai, self.features.actions, self.palette.enabled, self.diagnose.enabled]
+    }
+
+    /// Whether `self` differs from `before` in what [`Config::validate_new`] looks at only by switches that are off now.
+    fn only_switches_ai_off(&self, before: &Config) -> bool {
+        let (now, then) = (self.ai_switches(), before.ai_switches());
+        let mut same = self.clone();
+        (same.features.ai, same.features.actions, same.palette.enabled, same.diagnose.enabled) = then.into();
+        now != then && now.iter().zip(then).all(|(now, then)| *now <= then) && same.ai_choices() == before.ai_choices()
+    }
+
     /// Profil für die `app_id` `app`: das erste mit passender `match_class`, sonst das Profil `default`, sonst keins.
     /// Ignoriert `features.profiles`; das prüft der Aufrufer.
     pub fn profile_for(&self, app: Option<&str>) -> Option<&ProfileCfg> {
@@ -1108,6 +1287,21 @@ impl Config {
 
     pub fn model_path(&self) -> PathBuf {
         expand_tilde(&self.model)
+    }
+
+    /// The region of the voice commands and spelling for the locale `locale`: the key `region`, or with `auto` the
+    /// region of the locale (decision D5). A value that is none of the four cannot pass [`Config::validate`] and counts
+    /// as `auto`.
+    pub fn region_in(&self, locale: &str) -> Region {
+        Region::from_code(&self.region).unwrap_or_else(|| auto_region(locale, None, false))
+    }
+
+    /// [`Config::region_in`] for the locale of this process; `auto` uses the locale, then the time zone ([`TIMEZONE_FALLBACK`]).
+    pub fn region(&self) -> Region {
+        match Region::from_code(&self.region) {
+            Some(region) => region,
+            None => system_auto_region(),
+        }
     }
 
     /// Clone of this config pointing at `model` (used for per-profile model loading and checks).
@@ -1123,7 +1317,15 @@ impl Config {
     /// Kommentare und Reihenfolge bleiben, geschrieben werden nur Schlüssel, die vom Default abweichen oder
     /// schon in `existing` stehen.
     pub fn render_toml(&self, existing: &str) -> Result<String> {
-        let mut doc: DocumentMut = existing.parse().context("parsing existing config")?;
+        self.render(existing, false, &[])
+    }
+
+    /// [`Config::render_toml`] in the shape of `dictate.toml` (`own_file`) or of the old file. The old file keeps the sections
+    /// of `moved` as they are: their settings stand in files of their own.
+    fn render(&self, existing: &str, own_file: bool, moved: &[File]) -> Result<String> {
+        // the reader names the line; the message of `toml_edit` would quote it
+        dictate_config_files::parse(existing).map_err(anyhow::Error::msg).context("parsing existing config")?;
+        let mut doc: DocumentMut = existing.parse().map_err(|_| anyhow::anyhow!("parsing existing config: not a valid TOML file"))?;
         let mut new = toml_edit::ser::to_document(self).context("serializing config")?;
         normalize(new.as_table_mut());
         if self.profiles.is_empty() {
@@ -1136,6 +1338,12 @@ impl Config {
             if let Some(t) = dflt.get_mut(section).and_then(Value::as_object_mut) {
                 t.remove(key);
             }
+        }
+
+        if own_file {
+            self.shape_of_dictate_toml(&mut new, &mut dflt);
+        } else {
+            self.keep_moved_sections(&doc, &mut new, moved);
         }
 
         // Alter Modus als Text in `overlay.transparency` (X11, bis W7): entfernen, damit die Datei danach nur eine
@@ -1165,6 +1373,91 @@ impl Config {
         Ok(doc.to_string())
     }
 
+    /// The settings `new` and the defaults `dflt` in the shape of `dictate.toml`: no section of a tool, the list of terminals
+    /// under `typing`, and the version.
+    fn shape_of_dictate_toml(&self, new: &mut DocumentMut, dflt: &mut Value) {
+        let default_terminals = dflt["actions"]["terminal_classes"].take();
+        for section in SECTIONS.iter().filter_map(|f| f.section()) {
+            new.remove(section);
+            dflt.as_object_mut().map(|d| d.remove(section));
+        }
+        if let Some(Item::Table(features)) = new.get_mut("features") {
+            features.remove("actions");
+        }
+        if let Some(Item::Table(typing)) = new.get_mut("typing") {
+            typing.insert("terminal_classes", self.terminals_item());
+        }
+        dflt["typing"]["terminal_classes"] = default_terminals;
+        new.insert("schema_version", toml_edit::value(SCHEMA_VERSION));
+    }
+
+    /// Puts the sections of `moved` into `new` as they stand in the old file `doc`, so that writing leaves them alone. The
+    /// list of terminals belongs to dictation and stays a setting of the old file.
+    fn keep_moved_sections(&self, doc: &DocumentMut, new: &mut DocumentMut, moved: &[File]) {
+        for f in moved {
+            let Some(section) = f.section() else { continue };
+            match doc.get(section) {
+                Some(old) => new.insert(section, old.clone()),
+                None => new.remove(section),
+            };
+            if *f == File::Actions {
+                let old_switch = doc.get("features").and_then(|t| t.get("actions")).cloned();
+                if let Some(Item::Table(features)) = new.get_mut("features") {
+                    features.insert("actions", old_switch.unwrap_or_else(|| toml_edit::value(FeaturesCfg::default().actions)));
+                }
+                if let Item::Table(actions) = new.entry(section).or_insert_with(toml_edit::table) {
+                    actions.insert("terminal_classes", self.terminals_item());
+                }
+            }
+        }
+    }
+
+    fn terminals_item(&self) -> Item {
+        toml_edit::value(self.actions.terminal_classes.iter().collect::<toml_edit::Array>())
+    }
+
+    /// The tools whose settings dictation does not write: those with a file of their own, and all of them once dictation
+    /// has `dictate.toml` (the old file is not written any more). A lost file still owns its settings.
+    fn not_ours(set: &ConfigSet) -> Vec<File> {
+        SECTIONS.into_iter().filter(|f| set.has(File::Dictate) || set.has(*f) || set.lost(*f)).collect()
+    }
+
+    /// `self` with the settings of `files` taken from `from`; the list of terminals always stays that of `self`.
+    fn with_tools_of(mut self, from: &Config, files: &[File]) -> Config {
+        for f in files {
+            match f {
+                File::Ai => self.ai = from.ai.clone(),
+                File::Palette => self.palette = from.palette.clone(),
+                File::Diagnose => self.diagnose = from.diagnose.clone(),
+                File::Actions => {
+                    self.actions = ActionsCfg { terminal_classes: self.actions.terminal_classes, ..from.actions.clone() };
+                    self.features.actions = from.features.actions;
+                }
+                File::Dictate | File::Text => {}
+            }
+        }
+        self
+    }
+
+    /// Refuses a change of settings that dictation does not write to the configuration at `path`, naming the file that
+    /// holds them, so no change is lost without a word. `current` is the configuration in effect.
+    pub fn check_ours(&self, current: &Config, path: &Path) -> Result<(), ConfigError> {
+        let set = ConfigSet::of(path);
+        for f in Config::not_ours(&set) {
+            if self.clone().with_tools_of(current, &[f]) != *self {
+                let section = f.section().unwrap_or_default();
+                let home = set.path(f).unwrap_or_default();
+                return match set.has(f) {
+                    true => err(section, format!("these settings are in {}, change them there", home.display())),
+                    false if set.lost(f) => err(section, set.why_lost(f)),
+                    // not the old file: dictation does not write it any more
+                    false => err(section, format!("these settings belong in {}, which does not exist yet", home.display())),
+                };
+            }
+        }
+        Ok(())
+    }
+
     /// Dateiform von `[ai.modes]` und `[actions.prompts]` in der serialisierten Konfiguration `doc`: nur Einträge,
     /// die von der eingebauten Vorgabe abweichen (wortgleich zählt als Vorgabe), dazu `ai.removed_modes` mit den
     /// entfernten eingebauten Modi. Leere Tabellen entfallen.
@@ -1192,20 +1485,96 @@ impl Config {
         }
     }
 
-    /// Schreibt die Konfiguration atomar (temp + rename, Modus 0600) und erhält Kommentare der bestehenden Datei.
-    pub fn save(&self, path: &Path) -> Result<()> {
-        let existing = match std::fs::read_to_string(path) {
-            Ok(s) => s,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    /// Saves `self`, made from `before`, the settings that the program had in effect, and returns what holds from then on: see
+    /// [`Config::save_request`]. Without any file `self` is written as a whole.
+    pub fn save_changes(self, before: &Config, path: &Path) -> Result<Config> {
+        let wanted = self.to_json();
+        Config::save_merged(&before.to_json(), &wanted, path, || Ok(self))
+    }
+
+    /// Saves the changes from `before` to `wanted`, both as [`Config::to_json`] writes them; a key that neither has stays as it
+    /// is. The file of dictation is read under its lock, and only the fields that differ between the two change: what somebody
+    /// has edited by hand meanwhile stays and takes effect with it, also the entries of a list such as the vocabulary
+    /// ([`merge`]). A field that both have changed, each in its own way, is a [`ChangedTwice`] and nothing is written. A file
+    /// with a mistake stays as it is. Without any file `wanted` is written as a whole.
+    pub fn save_request(before: &Value, wanted: &Value, path: &Path) -> Result<Config> {
+        Config::save_merged(before, wanted, path, || Config::from_request(wanted.clone(), Some(&Config::default()), Some(path)))
+    }
+
+    /// `whole`: what is written if there is no file.
+    fn save_merged(before: &Value, wanted: &Value, path: &Path, whole: impl FnOnce() -> Result<Config, ConfigError>) -> Result<Config> {
+        let set = ConfigSet::of(path);
+        let lock = Config::lock(&set)?;
+        let new = if matches!(lock, SaveLock::Old(_)) && std::fs::metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            whole()?
+        } else {
+            // without the field of a `ConfigError`: the mistake is in the file, not in what the user has just changed
+            let now = Config::from_set(&set, None).map_err(|e| anyhow::anyhow!("{e:#}. Nothing saved, correct the file first"))?;
+            let merged = merge::into_file(before, wanted, &now.to_json()).map_err(|field| ChangedTwice { file: set.home_of(&field), field })?;
+            Config::from_request(merged, Some(&now), Some(path))?
         };
-        let text = self.render_toml(&existing)?;
+        new.save_locked(path, &set, lock)?;
+        Ok(new)
+    }
+
+    /// Schreibt die Konfiguration atomar (temp + rename, Modus 0600) und erhält Kommentare der bestehenden Datei. Once
+    /// `dictate.toml` exists, only that file is written; the settings of the tools are never written to it.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let set = ConfigSet::of(path);
+        let lock = Config::lock(&set)?;
+        self.save_locked(path, &set, lock)
+    }
+
+    /// The lock of the file that is to be written, taken before its content is read, so that no two writers mix their files. If
+    /// the old file is split while this waits, it is the one of `dictate.toml`.
+    fn lock(set: &ConfigSet) -> Result<SaveLock> {
+        if !set.has(File::Dictate) {
+            // whether it is lost shows only under the lock: a split marks the file before it writes it
+            let old = set.lock_old().map_err(anyhow::Error::msg)?;
+            if !set.has(File::Dictate) {
+                Config::not_lost(set)?;
+                return Ok(SaveLock::Old(old));
+            }
+        }
+        let own = set.lock(File::Dictate).map_err(anyhow::Error::msg)?;
+        Config::not_lost(set)?;
+        if !set.has(File::Dictate) {
+            anyhow::bail!("{} was removed meanwhile, nothing written", set.base().with_file_name(File::Dictate.name()).display());
+        }
+        Ok(SaveLock::Own(own))
+    }
+
+    /// A lost `dictate.toml` is no reason to write the old file again.
+    fn not_lost(set: &ConfigSet) -> Result<()> {
+        match set.lost(File::Dictate) {
+            true => Err(anyhow::anyhow!("{}. Nothing saved", set.why_lost(File::Dictate))),
+            false => Ok(()),
+        }
+    }
+
+    fn save_locked(&self, path: &Path, set: &ConfigSet, lock: SaveLock) -> Result<()> {
+        let own_file = matches!(lock, SaveLock::Own(_));
+        let existing = if own_file {
+            set.read(File::Dictate).map_err(anyhow::Error::msg)?.unwrap_or_default()
+        } else {
+            match std::fs::read_to_string(path) {
+                Ok(s) => s,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+            }
+        };
+        let not_ours = Config::not_ours(set);
+        let text = self.render(&existing, own_file, &not_ours)?;
         // Rundlauf: was wir schreiben, muss sich wieder zur selben Konfiguration lesen lassen
-        let back = Config::from_toml(&text).context("the rendered config does not parse back, nothing written")?;
-        if &back != self {
+        let mut back = Config::from_set(set, Some(&text)).context("the rendered config does not parse back, nothing written")?;
+        back.ai.off = self.ai.off.clone();
+        if &back.with_tools_of(self, &not_ours) != self {
             anyhow::bail!("the rendered config differs from the settings after parsing, nothing written");
         }
-        write_atomic(path, text.as_bytes())
+        match lock {
+            SaveLock::Own(lock) => set.write(File::Dictate, &text, &lock).map_err(anyhow::Error::msg),
+            SaveLock::Old(_old) => write_atomic(path, text.as_bytes()),
+        }
     }
 }
 
@@ -1230,6 +1599,13 @@ fn normalize(t: &mut Table) {
             _ => {}
         }
     }
+}
+
+/// The changes that a client asks for, from `before` (the sections as it had read them) to `wanted`, worked into `now`, the settings
+/// in effect: the same rule as for a file changed by hand ([`Config::save_request`]). The error names the field that both have
+/// changed, each in its own way.
+pub fn merge_changes(before: &Value, wanted: &Value, now: &Value) -> Result<Value, String> {
+    merge::into_file(before, wanted, now)
 }
 
 /// Alter Schlüssel `trailing_space` → `typing.trailing_space` (der neue Schlüssel gewinnt, wenn beide dastehen).
@@ -1262,7 +1638,7 @@ fn fill_action_prompts(v: &mut Value) {
 /// bedeuten sie dasselbe wie fehlend (bei `ai.modes` und `actions.prompts` stehen in der Datei ohnehin nur
 /// Abweichungen, siehe [`Config::keep_only_overrides`]) und entfallen.
 fn is_map_path(path: &str) -> bool {
-    matches!(path, "ai.modes" | "ai.mode_models" | "vocabulary.replacements" | "actions.prompts")
+    dictate_ai_config::names_are_free(path)
 }
 
 /// TOML-Teilbaum als JSON, für den semantischen Vergleich (unabhängig von Formatierung und Kommentaren).
@@ -1497,7 +1873,120 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::{TestDir, TestPath};
     use std::os::unix::fs::PermissionsExt;
+
+    /// AI can always be switched off, also while a model does not fit the server or none is chosen. Everything else is checked.
+    #[test]
+    fn switching_ai_off_is_never_refused() {
+        let mut on = Config::default();
+        (on.features.ai, on.features.actions, on.palette.enabled, on.diagnose.enabled) = (true, true, true, true);
+        (on.ai.preset, on.ai.provider, on.ai.model) = ("anthropic".into(), "anthropic".into(), "claude-haiku-5-5".into());
+        let wrong = "qwen2.5:7b-instruct";
+        let set = |c: &mut Config, i: usize, on: bool| {
+            *[&mut c.features.ai, &mut c.features.actions, &mut c.palette.enabled, &mut c.diagnose.enabled][i] = on;
+        };
+        for model in 0..4 {
+            let mut current = on.clone();
+            *[&mut current.ai.model, &mut current.actions.model, &mut current.palette.model, &mut current.diagnose.model][model] = wrong.into();
+            let ask = |c: &Config| Config::from_request(c.to_json(), Some(&current), None);
+            for switch in 0..4 {
+                let mut c = current.clone();
+                set(&mut c, switch, false);
+                assert_eq!(ask(&c).unwrap(), c, "switch {switch} with the wrong model {model}");
+                // together with another change of the AI it is a choice again
+                c.diagnose.model = "gpt-5".into();
+                assert!((switch, model) == (3, 3) || ask(&c).is_err(), "switch {switch}, model {model}");
+                // switching on is one, too
+                let mut off = on.clone();
+                set(&mut off, switch, false);
+                (off.ai, off.actions.model, off.palette.model, off.diagnose.model) =
+                    (current.ai.clone(), current.actions.model.clone(), current.palette.model.clone(), current.diagnose.model.clone());
+                assert!(Config::from_request(current.to_json(), Some(&off), None).is_err(), "switch {switch} on with the wrong model {model}");
+            }
+        }
+    }
+
+    /// An address with a query can hold a key. It is refused when somebody saves it, but a file that has one still loads: dictation
+    /// goes on without AI, and every other setting can be changed.
+    #[test]
+    fn an_address_with_a_query_loads_and_is_not_saved() {
+        let text = |ai: bool| format!("[features]\nai = {ai}\n[ai]\nprovider = \"openai\"\nmodel = \"m\"\nendpoint = \"https://llm.example/v1?key=PRIVATE\"\n");
+        let e = Config::from_toml(&text(true)).unwrap().validate_new().unwrap_err();
+        assert!(e.field == "ai.endpoint" && !e.msg.contains("PRIVATE"), "{e}");
+        assert!(Config::from_toml(&text(false)).unwrap().validate_new().is_ok());
+        let old = Config::from_toml(&text(true)).unwrap();
+        let save = |change: &dyn Fn(&mut Config), current: Option<&Config>| {
+            let mut c = old.clone();
+            change(&mut c);
+            Config::from_request(c.to_json(), current, None)
+        };
+        assert_eq!(save(&|c| c.threads = 3, Some(&old)).unwrap().threads, 3);
+        assert_eq!(save(&|c| c.ai.timeout_ms = 9000, Some(&old)).unwrap().ai.timeout_ms, 9000);
+        assert!(save(&|c| c.ai.endpoint = "https://llm.example/v1".into(), Some(&old)).is_ok());
+        for (change, current) in
+            [("https://llm.example/v2?key=PRIVATE", Some(&old)), ("https://llm.example/v1#PRIVATE", Some(&old)), (old.ai.endpoint.as_str(), None)]
+        {
+            let e = save(&|c| c.ai.endpoint = change.into(), current).unwrap_err();
+            assert!(e.field == "ai.endpoint" && !e.msg.contains("PRIVATE"), "{e}");
+        }
+        // the other checks still hold
+        assert_eq!(save(&|c| c.ai.model.clear(), Some(&old)).unwrap_err().field, "ai.model");
+    }
+
+    /// The path of a wrong value names every setting; only the names a user chooses may be hidden (`shown_name`). A new
+    /// setting with a long name needs its exception there.
+    #[test]
+    fn every_setting_is_shown_by_its_name() {
+        fn walk(v: &Value, seen: &mut usize) {
+            match v {
+                Value::Object(m) => m.iter().for_each(|(k, v)| {
+                    assert_eq!(dictate_ai_config::shown_name(k), k);
+                    *seen += 1;
+                    walk(v, seen);
+                }),
+                Value::Array(a) => a.iter().for_each(|v| walk(v, seen)),
+                _ => {}
+            }
+        }
+        let mut c = Config::default();
+        c.profiles.push(ProfileCfg::default());
+        c.diagnose.ping_targets.push(PingTargetEntry { name: "nas".into(), address: "nas.lan".into() });
+        let mut seen = 0;
+        walk(&c.to_json(), &mut seen);
+        assert!(seen > 80, "{seen}");
+    }
+
+    /// A table that takes a name nobody knows has free names. A new one belongs in `names_are_free`, or a message shows what the
+    /// user has written there.
+    #[test]
+    fn every_table_with_free_names_is_known() {
+        fn tables(v: &Value, at: &str, out: &mut Vec<String>) {
+            if let Value::Object(m) = v {
+                out.push(at.to_string());
+                m.iter().for_each(|(k, v)| tables(v, &format!("{at}/{k}"), out));
+            }
+            if let Value::Array(a) = v {
+                a.iter().enumerate().for_each(|(i, v)| tables(v, &format!("{at}/{i}"), out));
+            }
+        }
+        let mut c = Config::default();
+        c.profiles.push(ProfileCfg { name: "mail".into(), ..ProfileCfg::default() });
+        c.diagnose.ping_targets.push(PingTargetEntry { name: "nas".into(), address: "nas.lan".into() });
+        let (whole, mut all) = (c.to_json(), Vec::new());
+        tables(&whole, "", &mut all);
+        let mut free = Vec::new();
+        for at in &all {
+            let mut v = whole.clone();
+            v.pointer_mut(at).unwrap()["zz-term"] = 5.into();
+            let e = Config::from_value(v).unwrap_err().to_string();
+            assert!(!e.contains("zz-term") || e.starts_with("ai.mode"), "{at}: {e}");
+            if !e.contains("unknown setting") {
+                free.push(at.trim_start_matches('/').replace('/', "."));
+            }
+        }
+        assert!(all.len() > 12 && free.len() == 4 && free.iter().all(|t| dictate_ai_config::names_are_free(t)), "{free:?} of {all:?}");
+    }
 
     #[test]
     fn default_paths_match_the_model_catalogue() {
@@ -1554,13 +2043,12 @@ mod tests {
     }
 
     #[test]
-    fn unknown_key_is_rejected_with_path() {
-        assert!(Config::from_toml("thraeds = 8").is_err());
-        let e = Config::from_toml("[ai]\nmodell = \"x\"").unwrap_err();
-        let ce = e.downcast_ref::<ConfigError>().unwrap();
-        assert_eq!(ce.field, "ai.modell");
-        let e = Config::from_toml("[overlay]\nbogus = 1").unwrap_err();
-        assert_eq!(e.downcast_ref::<ConfigError>().unwrap().field, "overlay.bogus");
+    fn unknown_key_is_rejected_with_its_section_and_line() {
+        let e = |t: &str| Config::from_toml(t).unwrap_err().downcast::<ConfigError>().unwrap();
+        assert_eq!(e("thraeds = 8"), ConfigError { field: "".into(), msg: "unknown setting (line 1), did you mean `threads`?".into() });
+        assert_eq!(e("[ai]\nmodell = \"x\""), ConfigError { field: "ai".into(), msg: "unknown setting (line 2), did you mean `model`?".into() });
+        let e = e("[overlay]\nbogus = 1");
+        assert!(e.field == "overlay" && e.msg.starts_with("unknown setting (line 2), expected one of `position`, "), "{e}");
     }
 
     #[test]
@@ -1569,7 +2057,7 @@ mod tests {
         assert_eq!(expand_tilde("~/a/b"), home.join("a/b"));
         assert_eq!(expand_tilde("/abs"), PathBuf::from("/abs"));
         let c = Config::default();
-        assert!(c.model_path().starts_with(&home));
+        assert!(c.model_path().starts_with(models_dir()));
     }
 
     #[test]
@@ -1797,11 +2285,11 @@ email = "e"
         assert_eq!(Config::load(Some(&q)).unwrap(), c);
     }
 
-    fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("dictate-cfg-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d.join("config.toml")
+    /// The configuration file in a directory of the test; the directory goes with everything in it when the guard
+    /// drops, also when the test fails or panics (phase 1, block 9c)
+    fn tmp(name: &str) -> TestPath {
+        let dir = TestDir::new(&format!("cfg-{name}"));
+        TestPath { path: dir.join("config.toml"), _dir: dir }
     }
 
     fn rich() -> Config {
@@ -1897,6 +2385,97 @@ format_numbers = \"yes\"
         let text = c.render_toml("").unwrap();
         assert!(text.contains("format_numbers = false"), "{text}");
         assert_eq!(Config::from_toml(&text).unwrap(), c);
+    }
+
+    /// G4, decision D5: `region` is DE, AT or CH, and `auto` (the default) follows the system locale; an old file without
+    /// the key still loads, only a deviation is saved, and a change takes effect at once (no model reload).
+    #[test]
+    fn region_key_defaults_to_the_locale_and_only_a_deviation_is_saved() {
+        assert_eq!(Config::default().region, "auto");
+        // an old file without the key
+        let old = Config::from_toml("language = \"de\"\nthreads = 4\n").unwrap();
+        assert_eq!(old.region, "auto");
+        assert_eq!(old.region_in("de_AT.UTF-8"), Region::At);
+        assert_eq!(old.region_in("de_CH.UTF-8"), Region::Ch);
+        assert_eq!(old.region_in("de_DE.UTF-8"), Region::De);
+        assert_eq!(old.region_in("en_US.UTF-8"), Region::De);
+        assert_eq!(old.region_in(""), Region::De);
+        // an explicit value wins over the locale, in every case
+        for (value, want) in [("DE", Region::De), ("AT", Region::At), ("CH", Region::Ch)] {
+            let c = Config::from_toml(&format!("region = \"{value}\"\n")).unwrap();
+            assert_eq!(c.region_in("de_AT.UTF-8"), want);
+            assert_eq!(c.region_in("de_CH.UTF-8"), want);
+            assert_eq!(c.region_in(""), want);
+        }
+        // only the four values; the error names the key
+        assert_eq!(field_of("region = \"FR\""), "region");
+        assert_eq!(field_of("region = \"\""), "region");
+        // written the way it is spoken: the value is normalised on load
+        for (written, want) in [("ch", "CH"), (" At ", "AT"), ("de", "DE"), ("AUTO", "auto")] {
+            assert_eq!(Config::from_toml(&format!("region = \"{written}\"\n")).unwrap().region, want, "{written:?}");
+        }
+        assert!(Config::from_toml("region = 3").is_err());
+        // only a deviation is saved
+        assert!(!Config::default().render_toml("").unwrap().contains("region"));
+        let c = Config { region: "CH".into(), ..Config::default() };
+        let text = c.render_toml("").unwrap();
+        assert!(text.contains("region = \"CH\""), "{text}");
+        assert_eq!(Config::from_toml(&text).unwrap(), c);
+        // back to the default: the file gives the default again
+        let back = Config { region: "auto".into(), ..c };
+        assert_eq!(Config::from_toml(&back.render_toml(&text).unwrap()).unwrap().region, "auto");
+        // a new region is live, no model reload
+        assert_eq!(reload_kind(&Config::default(), &back), ReloadKind::Live);
+        assert_eq!(reload_kind(&Config::default(), &Config { region: "AT".into(), ..Config::default() }), ReloadKind::Live);
+    }
+
+    /// S1 of the review of PR #87: the locale of `auto` is the first of `LC_ALL`, `LC_MONETARY`, `LANG`; the language of
+    /// the messages (`LC_MESSAGES`) does not count.
+    #[test]
+    fn auto_reads_the_format_category_before_the_language() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string());
+        // English messages, Swiss formats: Switzerland
+        let swiss = locale_from(env(&[("LANG", "en_US.UTF-8"), ("LC_MESSAGES", "en_US.UTF-8"), ("LC_MONETARY", "de_CH.UTF-8"), ("LC_NUMERIC", "de_CH.UTF-8")]));
+        assert_eq!(swiss, "de_CH.UTF-8");
+        assert_eq!(Region::from_locale(&swiss), Region::Ch);
+        // An Austrian system with English messages: Austria
+        let austrian = locale_from(env(&[("LANG", "de_AT.UTF-8"), ("LC_MESSAGES", "en_US.UTF-8")]));
+        assert_eq!(Region::from_locale(&austrian), Region::At);
+        // LC_ALL beats both, an empty variable is skipped, nothing set is empty
+        assert_eq!(locale_from(env(&[("LC_ALL", "de_CH"), ("LC_MONETARY", "de_AT"), ("LANG", "de_DE")])), "de_CH");
+        assert_eq!(locale_from(env(&[("LC_ALL", ""), ("LC_MONETARY", " "), ("LANG", "de_AT")])), "de_AT");
+        assert_eq!(locale_from(env(&[("LC_MESSAGES", "de_AT")])), "");
+        assert_eq!(Region::from_locale(&locale_from(env(&[]))), Region::De);
+        assert_eq!(system_region(), Region::from_locale(&system_locale()));
+    }
+
+    /// The time zone fallback of `auto` is switched on ([`TIMEZONE_FALLBACK`], decision of 19.12.2026).
+    #[test]
+    fn timezone_fallback_is_on() {
+        const { assert!(TIMEZONE_FALLBACK) };
+        for (zone, want) in [
+            ("Europe/Vienna", Some(Region::At)),
+            ("Europe/Zurich", Some(Region::Ch)),
+            ("Europe/Vaduz", Some(Region::Ch)),
+            ("Europe/Berlin", None),
+            ("America/New_York", None),
+            ("", None),
+        ] {
+            assert_eq!(region_from_timezone(zone), want, "{zone:?}");
+        }
+        // Without the fallback the zone is ignored
+        assert_eq!(auto_region("en_US.UTF-8", Some("Europe/Vienna"), false), Region::De);
+        // With it: only without a German locale
+        assert_eq!(auto_region("en_US.UTF-8", Some("Europe/Vienna"), true), Region::At);
+        assert_eq!(auto_region("C", Some("Europe/Zurich"), true), Region::Ch);
+        assert_eq!(auto_region("", Some("Europe/Vaduz"), true), Region::Ch);
+        assert_eq!(auto_region("en_US.UTF-8", Some("Europe/Berlin"), true), Region::De);
+        assert_eq!(auto_region("en_US.UTF-8", None, true), Region::De);
+        // A German locale always decides
+        assert_eq!(auto_region("de_DE.UTF-8", Some("Europe/Vienna"), true), Region::De);
+        assert_eq!(auto_region("de_CH.UTF-8", Some("Europe/Vienna"), true), Region::Ch);
+        // `Config::region_in` never reads the zone
+        assert_eq!(Config::default().region_in("en_US.UTF-8"), Region::De);
     }
 
     /// F5 Schritt 3: der Vorlauf-Puffer (Mikrofon dauerhaft offen) ist aus, bis der User ihn einschaltet; ein Wechsel
@@ -2234,7 +2813,7 @@ format_numbers = \"yes\"
                 assert_eq!((e.field.as_str(), Some(e.msg.clone())), ("palette.project_roots[1]", PaletteCfg::check_root(root).err()), "{root:?}");
             }
         }
-        assert_eq!(PaletteCfg::check_root("rel").unwrap_err(), "must be an absolute path or start with ~/, got \"rel\"");
+        assert_eq!(PaletteCfg::check_root("rel").unwrap_err(), "must be an absolute path or start with ~/");
     }
 
     #[test]
@@ -2684,8 +3263,7 @@ format_numbers = \"yes\"
 
     #[test]
     fn saving_rejects_choosing_a_parakeet_model_in_a_build_without_onnx() {
-        let dir = std::env::temp_dir().join(format!("dictate-config-onnx-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-config-onnx-{}", std::process::id())));
         let (parakeet, other) = (dir.join("parakeet"), dir.join("other"));
         std::fs::create_dir_all(&parakeet).unwrap();
         std::fs::create_dir_all(&other).unwrap();
@@ -2715,7 +3293,6 @@ format_numbers = \"yes\"
         assert_eq!(ai.validate_save(Some(&stored_parakeet)).unwrap_err().field, "ai.model");
         // Whisper geht in jeder Fassung, auch von einem nicht ausführbaren Modell weg
         whisper.validate_save(Some(&stored_parakeet)).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2746,8 +3323,7 @@ format_numbers = \"yes\"
 
     #[test]
     fn saving_rejects_choosing_a_parakeet_profile_model_without_onnx() {
-        let dir = std::env::temp_dir().join(format!("dictate-config-prof-onnx-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-config-prof-onnx-{}", std::process::id())));
         let (parakeet, other) = (dir.join("parakeet"), dir.join("other"));
         std::fs::create_dir_all(&parakeet).unwrap();
         std::fs::create_dir_all(&other).unwrap();
@@ -2784,6 +3360,27 @@ format_numbers = \"yes\"
         assert_eq!(switched.validate_save(Some(&with_parakeet)).is_ok(), onnx_available());
         // Clearing back to the global model is always accepted.
         plain.validate_save(Some(&with_parakeet)).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Dictation does not start with the old values, and no save puts them in the place of the new ones.
+    #[test]
+    fn a_lost_dictate_file_stops_dictation() {
+        let dir = TestDir::new("config-lost-dictate");
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "threads = 3\n[features]\nhistory = true\n").unwrap();
+        ConfigSet::of(&path).update(File::Dictate, |_| Ok(()), |_| Ok(())).unwrap();
+        let c = Config::load(Some(&path)).unwrap();
+        std::fs::remove_file(dir.join("dictate.toml")).unwrap();
+        let names = || std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect::<std::collections::BTreeSet<_>>();
+        for old_there in [true, false] {
+            if !old_there {
+                std::fs::remove_file(&path).unwrap();
+            }
+            let before = names();
+            for e in [Config::load(Some(&path)).unwrap_err(), c.save(&path).unwrap_err(), c.clone().save_changes(&c, &path).unwrap_err()] {
+                assert!(format!("{e:#}").contains("dictate.toml is missing. Put it back, or delete"), "{e:#}");
+            }
+            assert_eq!(names(), before, "nothing is written");
+        }
     }
 }

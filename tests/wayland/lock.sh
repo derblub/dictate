@@ -130,11 +130,12 @@ check "lock: reasons named in the log" bash -c "grep -q 'session locked (locked 
 touch "$D/slow_run"
 open_panel dictate-test-lock || bad "lock (work): panel open"
 settle
-k0=$(acts act_cancel) c0=$(acts act_clear) d0=$(acts diag_clear)
+k0=$(acts act_cancel) c0=$(acts act_clear) d0=$(acts diag_clear) r0=$(ui_has 'panel session .*: closed (locked)')
 key e
 sleep 0.6
 logind_test Lock _32
 check "lock (work): panel closes" nested_wait 5 panel_down
+check "lock (work): overlay revoked the session" nested_wait 5 more_ui 'panel session .*: closed (locked)' "$r0"
 check "lock (work): running action cancelled" nested_wait 5 more_acts act_cancel "$k0"
 check "lock (work): act_clear and diag_clear" cleared_after "$c0" "$d0"
 rm -f "$D/slow_run"

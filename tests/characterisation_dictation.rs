@@ -340,9 +340,6 @@ fn start_with_failing_sources() -> FailingHarness {
         backend: Arc::new(MockBackend(ctl.clone())),
         audio: Arc::new(FailingSources(MockAudio(ctl))),
         history: dir.join("state/dictate/history.jsonl"),
-        act_ttl: dictate::actions::store::TTL,
-        palette_env: None,
-        diagnose: dictate::diagnose::service::DiagDeps::unavailable(),
         client_uid: dictate::protocol::peer::own_uid(),
     };
     let s2 = sock.clone();
@@ -352,12 +349,13 @@ fn start_with_failing_sources() -> FailingHarness {
         assert!(t.elapsed() < Duration::from_secs(5), "daemon did not come up");
         std::thread::sleep(Duration::from_millis(5));
     }
-    FailingHarness { sock, dir, handle: Some(handle) }
+    FailingHarness { sock, _dir: dir, handle: Some(handle) }
 }
 
 struct FailingHarness {
     sock: std::path::PathBuf,
-    dir: std::path::PathBuf,
+    /// removed when the harness drops, after the daemon stopped
+    _dir: daemon_common::TempDir,
     handle: Option<std::thread::JoinHandle<anyhow::Result<()>>>,
 }
 
@@ -378,7 +376,6 @@ impl Drop for FailingHarness {
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 

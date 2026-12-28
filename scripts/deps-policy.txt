@@ -5,12 +5,16 @@
 # Dependency rules of the workspace (PLAN-phase-1-core-split.md, section 2.1), checked by scripts/check-deps.sh (step
 # `deps` of scripts/check.sh and of the CI job `lint`).
 #
-# One rule per line, fields separated by spaces:   crate  deny|allow  package-pattern  [feature-set]
+# One rule per line, fields separated by spaces:
+#   crate  deny|allow  package-pattern  [feature-set]
+#   crate  deny-src    source-token
 #   crate            workspace member whose normal dependencies (`cargo tree -e normal`, host platform) are checked; a
 #                    crate with an allow list also with its build and dev dependencies (`-e normal,build,dev`)
 #   deny             no package of the crate's tree may match the pattern
 #   allow            once a crate has one allow rule, every package of its tree must match an allow rule of the crate
 #                    in that feature set; anything else fails, also a package that only comes with an allowed one
+#   deny-src         no non-test, non-comment Rust source under the crate's `src/` may contain `source-token`
+#                    (catches stdlib networking or file I/O that `cargo tree` cannot see; takes no feature-set)
 #   package-pattern  shell glob on the package name as cargo prints it (`rustls`, `gtk4*`, `dictate-*`); `-` and `_`
 #                    differ, `|` is no alternative, the crate itself never matches
 #   feature-set      optional, compared exactly with one of the sets below; without it the rule holds in all of them:
@@ -153,6 +157,15 @@ dictate-engines  allow  whisper-rs
 dictate-engines  allow  whisper-rs-sys
 # Only with the feature `onnx` (so also in `all-features` and in the unified `workspace` build): the ONNX Runtime
 # binding; `pkg-config` finds the system library, nothing is downloaded at build time.
+# SHA-256 of both optional encoder files before the first ONNX load.
+dictate-engines  allow  sha2
+dictate-engines  allow  digest
+dictate-engines  allow  block-buffer
+dictate-engines  allow  crypto-common
+dictate-engines  allow  hybrid-array
+dictate-engines  allow  typenum
+dictate-engines  allow  const-oid
+dictate-engines  allow  cpufeatures
 dictate-engines  allow  ort  onnx
 dictate-engines  allow  ort  all-features
 dictate-engines  allow  ort  workspace
@@ -189,6 +202,7 @@ dictate-finish  allow  proc-macro2
 dictate-finish  allow  quote
 dictate-finish  allow  syn
 dictate-finish  allow  unicode-ident
+dictate-finish  allow  unicode-segmentation
 dictate-finish  allow  serde
 dictate-finish  allow  serde_core
 dictate-finish  allow  serde_derive
@@ -212,6 +226,42 @@ dictate-guard  deny  wayland-*
 dictate-guard  deny  eframe
 dictate-guard  deny  egui
 dictate-guard  deny  dictate-*
+
+# --- dictate-socket: the socket server and the peer checks that every program shares (from block 9): the private
+# directory of a socket or lock file, the uid of the other end (`SO_PEERCRED`), and the server of the tools (mode 0600
+# from the start, lock file, socket activation, uid check, connection slots, one deadline per line). A leaf crate, so
+# that the protocol and every tool may link it instead of copying it (review of block 9a, N6): it links only
+# `dictate-guard` (to wipe lines after use), `serde_json`, `libc` and `tracing`; never a program, the configuration, the
+# network, a UI or the audio server. Allow list, measured with `cargo tree -e normal,build,dev` in every set.
+dictate-socket  allow  dictate-guard
+dictate-socket  allow  serde_json
+dictate-socket  allow  serde_core
+dictate-socket  allow  itoa
+dictate-socket  allow  memchr
+dictate-socket  allow  zmij
+dictate-socket  allow  libc
+dictate-socket  allow  tracing
+dictate-socket  allow  tracing-core
+dictate-socket  allow  tracing-attributes
+dictate-socket  allow  pin-project-lite
+dictate-socket  allow  once_cell
+dictate-socket  allow  proc-macro2
+dictate-socket  allow  quote
+dictate-socket  allow  syn
+dictate-socket  allow  unicode-ident
+dictate-socket  allow  log  workspace
+# In the unified tree of the workspace (set `workspace`) cargo lists the dev dependency of the member `dictate-guard`
+# (`sha2`, the checksum of the EFF wordlist in its tests) below every crate that links it; it is never linked into
+# `dictate-socket`. Only in that set:
+dictate-socket  allow  sha2  workspace
+dictate-socket  allow  digest  workspace
+dictate-socket  allow  block-buffer  workspace
+dictate-socket  allow  crypto-common  workspace
+dictate-socket  allow  hybrid-array  workspace
+dictate-socket  allow  typenum  workspace
+dictate-socket  allow  const-oid  workspace
+dictate-socket  allow  cpufeatures  workspace
+dictate-socket  allow  cfg-if  workspace
 
 # --- dictate-net: the one HTTP/1.1 client. It links no other dictate-* crate (from block 3).
 dictate-net  deny  dictate-*
@@ -277,6 +327,84 @@ dictate-ai-config  allow  zerotrie
 dictate-ai-config  allow  zerovec
 dictate-ai-config  allow  zerovec-derive
 
+# --- dictate-config-files: which configuration file holds which key, and private locked writing (from block 12). Dictation and
+# every tool link it, so it links no crate of either side: only `dictate-socket` (private files) and what that brings
+# (`dictate-guard`), no configuration type, no AI type, no network, no UI and no audio server.
+dictate-config-files  deny  dictate
+dictate-config-files  deny  dictate-core
+dictate-config-files  deny  dictate-engines
+dictate-config-files  deny  dictate-finish
+dictate-config-files  deny  dictate-models
+dictate-config-files  deny  dictate-config
+dictate-config-files  deny  dictate-ai
+dictate-config-files  deny  dictate-ai-config
+dictate-config-files  deny  dictate-net
+dictate-config-files  deny  dictate-protocol
+dictate-config-files  deny  dictate-ui
+dictate-config-files  deny  dictate-settings
+dictate-config-files  deny  dictate-hotkey
+dictate-config-files  deny  dictate-text
+dictate-config-files  deny  dictate-actions*
+dictate-config-files  deny  dictate-palette*
+dictate-config-files  deny  dictate-diagnose*
+dictate-config-files  deny  dictate-gtk-*
+dictate-config-files  deny  dictate-egui-kit
+dictate-config-files  deny  whisper-rs*
+dictate-config-files  deny  ort
+dictate-config-files  deny  rustls*
+dictate-config-files  deny  socket2
+dictate-config-files  deny  httparse
+dictate-config-files  deny  url
+dictate-config-files  deny  webpki-roots
+dictate-config-files  deny  libpulse*
+dictate-config-files  deny  gtk4*
+dictate-config-files  deny  niri-ipc
+dictate-config-files  deny  wayland-*
+dictate-config-files  deny  eframe
+dictate-config-files  deny  egui
+
+# --- dictate-tool-config: what the text actions, the palette and the diagnosis read of the configuration, with limits and
+# messages (from block 12c). The program of a tool and its settings window link it, so it links neither of them, no network and no UI;
+# of the AI only the types of `dictate-ai-config`. (No rule for `std::net`: the check of a ping target parses an `IpAddr`.)
+dictate-tool-config  deny  dictate
+dictate-tool-config  deny  dictate-core
+dictate-tool-config  deny  dictate-engines
+dictate-tool-config  deny  dictate-finish
+dictate-tool-config  deny  dictate-models
+dictate-tool-config  deny  dictate-config
+dictate-tool-config  deny  dictate-ai
+dictate-tool-config  deny  dictate-net
+dictate-tool-config  deny  dictate-protocol
+dictate-tool-config  deny  dictate-ui
+dictate-tool-config  deny  dictate-settings
+dictate-tool-config  deny  dictate-hotkey
+dictate-tool-config  deny  dictate-text*
+dictate-tool-config  deny  dictate-actions*
+dictate-tool-config  deny  dictate-palette*
+dictate-tool-config  deny  dictate-diagnose*
+dictate-tool-config  deny  dictate-tool-window
+dictate-tool-config  deny  dictate-gtk-*
+dictate-tool-config  deny  dictate-egui-kit
+dictate-tool-config  deny  whisper-rs*
+dictate-tool-config  deny  ort
+dictate-tool-config  deny  rustls*
+dictate-tool-config  deny  socket2
+dictate-tool-config  deny  httparse
+dictate-tool-config  deny  webpki-roots
+dictate-tool-config  deny  libpulse*
+dictate-tool-config  deny  gtk4*
+dictate-tool-config  deny  niri-ipc
+dictate-tool-config  deny  wayland-*
+dictate-tool-config  deny  eframe
+dictate-tool-config  deny  egui
+dictate-tool-config  deny-src  TcpStream
+dictate-tool-config  deny-src  TcpListener
+dictate-tool-config  deny-src  UdpSocket
+dictate-tool-config  deny-src  SocketAddr
+dictate-tool-config  deny-src  ToSocketAddrs
+dictate-tool-config  deny-src  Command::new
+dictate-tool-config  deny-src  process::Command
+
 # --- dictate-ai: the provider client (from block 8: ask, structured answer, model list, streamed deltas, capability caches)
 # over `dictate-net`; it re-exports `dictate-ai-config`. It never links the dictation core, the engines, the local text
 # finishing or the wire protocol (from block 3), and never the configuration of dictation or a UI crate (from block 8): a
@@ -305,11 +433,29 @@ dictate  deny  niri-ipc
 dictate  deny  egui
 dictate  deny  eframe
 # A tool never links dictation and dictation never links a tool (from block 8; section 2.1). The root package runs
-# `dictate-text` in its tests only (a dev dependency, which these rules do not read).
+# `dictate-text` and `dictate-actions` in its tests only (dev dependencies, which these rules do not read).
 dictate  deny  dictate-text
 dictate  deny  dictate-actions
 dictate  deny  dictate-palette
 dictate  deny  dictate-diagnose
+dictate  deny  dictate-*-panel
+# Dictation has no network and no provider client, in any feature set (AI from block 11b, the download of the fp32 encoder from
+# block 11c: `dictate-model-download` is a program with a unit of its own). `deny-src` finds the TCP and UDP types of the
+# standard library, which `cargo tree` cannot see.
+dictate  deny  dictate-ai
+dictate  deny  dictate-net
+dictate  deny  dictate-model-download
+dictate  deny  rustls*
+dictate  deny  webpki-roots
+dictate  deny  httparse
+dictate  deny  socket2
+dictate  deny  ring
+dictate  deny-src  std::net::Tcp
+dictate  deny-src  std::net::Udp
+dictate  deny-src  TcpStream
+dictate  deny-src  TcpListener
+dictate  deny-src  UdpSocket
+dictate  deny-src  ToSocketAddrs
 
 # --- dictate-models: the model catalogue and the checks of model files (from block 7). It links no other dictate crate and
 # nothing that loads, runs or downloads a model: no engine, no network, no UI, no audio server. The tree is closed (the
@@ -338,6 +484,36 @@ dictate-models  allow  dirs
 dictate-models  allow  dirs-sys
 dictate-models  allow  option-ext
 dictate-models  allow  libc
+# Model file verification and receipts, shared by settings and the ONNX loader.
+dictate-models  allow  sha2
+dictate-models  allow  digest
+dictate-models  allow  block-buffer
+dictate-models  allow  crypto-common
+dictate-models  allow  hybrid-array
+dictate-models  allow  typenum
+dictate-models  allow  const-oid
+dictate-models  allow  cpufeatures
+dictate-models  allow  cfg-if
+dictate-models  allow  serde
+dictate-models  allow  serde_derive
+dictate-models  allow  proc-macro2
+dictate-models  allow  quote
+dictate-models  allow  syn
+dictate-models  allow  unicode-ident
+
+# Verified transfers of the settings window, and the program that fetches the fp32 encoder. No UI, engine or audio
+# dependencies, no configuration and no socket of dictate: the program takes no request.
+dictate-model-download  deny  dictate-engines
+dictate-model-download  deny  dictate-config
+dictate-model-download  deny  dictate-core
+dictate-model-download  deny  libpulse*
+dictate-model-download  deny  gtk4*
+dictate-model-download  deny  eframe
+dictate-model-download  deny  egui
+dictate-model-download  deny  dictate-ai
+dictate-model-download  deny  dictate-guard
+dictate-model-download  deny  dictate-protocol
+dictate-model-download  deny  dictate-socket
 
 # --- dictate-protocol: the wire types of the dictation socket and their client (from block 7). It links the secret type of
 # `dictate-guard` and nothing else of dictate: no configuration, no engine, no core, no AI client, no network, no UI, no
@@ -398,16 +574,16 @@ dictate-config  deny  eframe
 dictate-config  deny  egui
 
 # --- The front ends (from block 7). They never link the speech core or the engines, and none of them the network except the
-# settings window (model downloads, `dictate-net`). The rule `dictate-ai` for `dictate-ui` and `dictate-settings`, which block 7
-# deferred, starts in block 8: the typed configuration and the AI page of the settings window link only the network-free
-# `dictate-ai-config`, and `ai_models` and `ai_test` go to `dictate-text` through the daemon (plan, block 8).
+# settings window (model downloads, `dictate-net`). Both the overlay and the settings window deny the typed configuration
+# and the AI client. Offline validation and migration run in the sibling executable (block 12e).
 # No allow lists: GTK and egui bring large trees, and `dictate-guard` has dev dependencies of its own that the workspace
 # tree would count.
 
-# dictate-gtk-kit: palette, wave and file helpers; no core, engine, AI client or wire protocol (plan 2.1). It has no GTK
-# code yet. When GTK code moves in, the kit splits or the GTK parts go behind a cargo feature that `dictate-settings` and
-# `dictate-egui-kit` do not enable (plan 2.1); no rule below is relaxed for it (`dictate-egui-kit` and `dictate-settings`
-# deny `gtk4*`).
+# dictate-gtk-kit: palette, wave, file helpers and the plain parts of the panels (gate, markdown, items, placement); no
+# core, engine, AI client or wire protocol (plan 2.1). No GTK code: the GTK window of the panels is the crate
+# `dictate-gtk-panel` (block 9c, decision of 19.12.2026). A cargo feature of this kit would not do: with resolver 2 a
+# feature that `dictate-ui` turns on holds in the `workspace` set, where `dictate-egui-kit` and `dictate-settings`, which
+# link the kit, deny `gtk4*`. From block 9c the kit denies `gtk4*` and the panel crate itself, in every set.
 dictate-gtk-kit  deny  dictate-core
 dictate-gtk-kit  deny  dictate-engines
 dictate-gtk-kit  deny  dictate-ai
@@ -420,8 +596,46 @@ dictate-gtk-kit  deny  httparse
 dictate-gtk-kit  deny  whisper-rs*
 dictate-gtk-kit  deny  ort
 dictate-gtk-kit  deny  libpulse*
+dictate-gtk-kit  deny  gtk4*
+dictate-gtk-kit  deny  niri-ipc
+dictate-gtk-kit  deny  dictate-gtk-panel
 
-# dictate-egui-kit: theme, fonts and widgets of the settings windows; as the other kit, and no GTK.
+# dictate-gtk-panel: the GTK window of the panels (block 9c), linked by `dictate-ui` and `dictate-actions-panel`. Everything the plain kit denies,
+# and no compositor client (the program passes the niri calls in), no egui, no program, no tool and no audio server.
+dictate-gtk-panel  deny  dictate
+dictate-gtk-panel  deny  dictate-core
+dictate-gtk-panel  deny  dictate-engines
+dictate-gtk-panel  deny  dictate-finish
+dictate-gtk-panel  deny  dictate-models
+dictate-gtk-panel  deny  dictate-ai
+dictate-gtk-panel  deny  dictate-ai-config
+dictate-gtk-panel  deny  dictate-protocol
+dictate-gtk-panel  deny  dictate-socket
+dictate-gtk-panel  deny  dictate-net
+dictate-gtk-panel  deny  dictate-config
+dictate-gtk-panel  deny  dictate-egui-kit
+dictate-gtk-panel  deny  dictate-ui
+dictate-gtk-panel  deny  dictate-settings
+dictate-gtk-panel  deny  dictate-hotkey
+dictate-gtk-panel  deny  dictate-text
+dictate-gtk-panel  deny  dictate-actions
+dictate-gtk-panel  deny  dictate-palette
+dictate-gtk-panel  deny  dictate-diagnose
+dictate-gtk-panel  deny  rustls*
+dictate-gtk-panel  deny  socket2
+dictate-gtk-panel  deny  httparse
+dictate-gtk-panel  deny  url
+dictate-gtk-panel  deny  webpki-roots
+dictate-gtk-panel  deny  whisper-rs*
+dictate-gtk-panel  deny  ort
+dictate-gtk-panel  deny  libpulse*
+dictate-gtk-panel  deny  niri-ipc
+dictate-gtk-panel  deny  eframe
+dictate-gtk-panel  deny  egui
+
+# dictate-egui-kit: theme, fonts and widgets of the settings windows; as the other kit, and no GTK. From block 12b-2 on also no
+# AI type: `dictate-settings` links the kit and is to link no AI crate at all (block 12e), so the AI page that the windows of
+# the tools share lives in `dictate-tool-window`.
 dictate-egui-kit  deny  dictate-core
 dictate-egui-kit  deny  dictate-engines
 dictate-egui-kit  deny  dictate-ai
@@ -436,15 +650,24 @@ dictate-egui-kit  deny  ort
 dictate-egui-kit  deny  libpulse*
 dictate-egui-kit  deny  gtk4*
 dictate-egui-kit  deny  niri-ipc
+dictate-egui-kit  deny  dictate-gtk-panel
+dictate-egui-kit  deny  dictate-ai-config
+dictate-egui-kit  deny  dictate-config-files
+dictate-egui-kit  deny  dictate-tool-window
 
 # dictate-ui: the overlay. No speech core, no engine, no network, no audio server and no egui.
 dictate-ui  deny  dictate-core
 dictate-ui  deny  dictate-engines
 dictate-ui  deny  dictate-net
 dictate-ui  deny  dictate-ai
+dictate-ui  deny  dictate-ai-config
+dictate-ui  deny  dictate-config
 dictate-ui  deny  dictate-text
+dictate-ui  deny  dictate-actions
+dictate-ui  deny  dictate-palette
 dictate-ui  deny  dictate-egui-kit
 dictate-ui  deny  dictate-settings
+dictate-ui  deny  dictate-tool-window
 dictate-ui  deny  rustls*
 dictate-ui  deny  socket2
 dictate-ui  deny  httparse
@@ -461,6 +684,8 @@ dictate-settings  deny  dictate-core
 dictate-settings  deny  dictate-engines
 dictate-settings  deny  dictate-ui
 dictate-settings  deny  dictate-ai
+dictate-settings  deny  dictate-ai-config
+dictate-settings  deny  dictate-config
 dictate-settings  deny  whisper-rs*
 dictate-settings  deny  ort
 dictate-settings  deny  libpulse*
@@ -468,8 +693,14 @@ dictate-settings  deny  gtk4*
 dictate-settings  deny  niri-ipc
 dictate-settings  deny  dictate-text
 dictate-settings  deny  dictate-actions
+dictate-settings  deny  dictate-actions-settings
+dictate-settings  deny  dictate-palette-settings
+dictate-settings  deny  dictate-diagnose-settings
+dictate-settings  deny  dictate-tool-config
 dictate-settings  deny  dictate-palette
 dictate-settings  deny  dictate-diagnose
+dictate-settings  deny  dictate-gtk-panel
+dictate-settings  deny  dictate-tool-window
 
 # dictate-hotkey: a short-lived client of the control socket. Everything else of dictate is forbidden, and no UI, no network.
 dictate-hotkey  deny  dictate
@@ -488,6 +719,7 @@ dictate-hotkey  deny  dictate-ai
 dictate-hotkey  deny  dictate-net
 dictate-hotkey  deny  dictate-gtk-kit
 dictate-hotkey  deny  dictate-egui-kit
+dictate-hotkey  deny  dictate-gtk-panel
 dictate-hotkey  deny  rustls*
 dictate-hotkey  deny  socket2
 dictate-hotkey  deny  httparse
@@ -499,9 +731,220 @@ dictate-hotkey  deny  wayland-*
 dictate-hotkey  deny  eframe
 dictate-hotkey  deny  egui
 
+# --- dictate-tool-window: frame and AI page of the settings windows of the tools (from block 12b-2). It writes the files through
+# `dictate-config-files` and reaches a provider only through the socket of `dictate-text`: no provider client and no
+# network. It links neither dictation, whose types would come with `dictate-config`, nor a program. The sources open no file
+# for reading (the key file is only looked at from outside: there, private, empty) and start nothing.
+dictate-tool-window  deny  dictate
+dictate-tool-window  deny  dictate-core
+dictate-tool-window  deny  dictate-engines
+dictate-tool-window  deny  dictate-finish
+dictate-tool-window  deny  dictate-models
+dictate-tool-window  deny  dictate-config
+dictate-tool-window  deny  dictate-protocol
+dictate-tool-window  deny  dictate-ai
+dictate-tool-window  deny  dictate-net
+dictate-tool-window  deny  dictate-ui
+dictate-tool-window  deny  dictate-settings
+dictate-tool-window  deny  dictate-hotkey
+dictate-tool-window  deny  dictate-text
+dictate-tool-window  deny  dictate-actions*
+dictate-tool-window  deny  dictate-palette*
+dictate-tool-window  deny  dictate-diagnose*
+dictate-tool-window  deny  dictate-model-download
+dictate-tool-window  deny  dictate-gtk-panel
+dictate-tool-window  deny  whisper-rs*
+dictate-tool-window  deny  ort
+dictate-tool-window  deny  rustls*
+dictate-tool-window  deny  socket2
+dictate-tool-window  deny  httparse
+dictate-tool-window  deny  webpki-roots
+dictate-tool-window  deny  libpulse*
+dictate-tool-window  deny  gtk4*
+dictate-tool-window  deny  niri-ipc
+dictate-tool-window  deny-src  std::net
+dictate-tool-window  deny-src  TcpStream
+dictate-tool-window  deny-src  TcpListener
+dictate-tool-window  deny-src  UdpSocket
+dictate-tool-window  deny-src  SocketAddr
+dictate-tool-window  deny-src  ToSocketAddrs
+dictate-tool-window  deny-src  fs::read
+dictate-tool-window  deny-src  read_to_string
+dictate-tool-window  deny-src  File::open
+dictate-tool-window  deny-src  Command::new
+dictate-tool-window  deny-src  process::Command
+
+# dictate-text-settings: the window of `dictate-text settings`, which is that frame and a name. The same limits; it stands next to
+# `dictate-text` as a program of its own, because the tools link no UI.
+dictate-text-settings  deny  dictate
+dictate-text-settings  deny  dictate-core
+dictate-text-settings  deny  dictate-engines
+dictate-text-settings  deny  dictate-finish
+dictate-text-settings  deny  dictate-models
+dictate-text-settings  deny  dictate-config
+dictate-text-settings  deny  dictate-protocol
+dictate-text-settings  deny  dictate-ai
+dictate-text-settings  deny  dictate-net
+dictate-text-settings  deny  dictate-ui
+dictate-text-settings  deny  dictate-settings
+dictate-text-settings  deny  dictate-hotkey
+dictate-text-settings  deny  dictate-text
+dictate-text-settings  deny  dictate-actions*
+dictate-text-settings  deny  dictate-palette*
+dictate-text-settings  deny  dictate-diagnose*
+dictate-text-settings  deny  dictate-model-download
+dictate-text-settings  deny  dictate-gtk-panel
+dictate-text-settings  deny  whisper-rs*
+dictate-text-settings  deny  ort
+dictate-text-settings  deny  rustls*
+dictate-text-settings  deny  socket2
+dictate-text-settings  deny  httparse
+dictate-text-settings  deny  webpki-roots
+dictate-text-settings  deny  libpulse*
+dictate-text-settings  deny  gtk4*
+dictate-text-settings  deny  niri-ipc
+dictate-text-settings  deny-src  std::net
+dictate-text-settings  deny-src  TcpStream
+dictate-text-settings  deny-src  TcpListener
+dictate-text-settings  deny-src  UdpSocket
+dictate-text-settings  deny-src  SocketAddr
+dictate-text-settings  deny-src  ToSocketAddrs
+dictate-text-settings  deny-src  fs::read
+dictate-text-settings  deny-src  read_to_string
+dictate-text-settings  deny-src  File::open
+dictate-text-settings  deny-src  Command::new
+dictate-text-settings  deny-src  process::Command
+
+# dictate-actions-settings: the window of `dictate-actions settings` (block 12c): that frame and the page of the text actions. The same
+# limits.
+dictate-actions-settings  deny  dictate
+dictate-actions-settings  deny  dictate-core
+dictate-actions-settings  deny  dictate-engines
+dictate-actions-settings  deny  dictate-finish
+dictate-actions-settings  deny  dictate-models
+dictate-actions-settings  deny  dictate-config
+dictate-actions-settings  deny  dictate-protocol
+dictate-actions-settings  deny  dictate-ai
+dictate-actions-settings  deny  dictate-net
+dictate-actions-settings  deny  dictate-ui
+dictate-actions-settings  deny  dictate-settings
+dictate-actions-settings  deny  dictate-hotkey
+dictate-actions-settings  deny  dictate-palette*
+dictate-actions-settings  deny  dictate-diagnose*
+dictate-actions-settings  deny  dictate-model-download
+dictate-actions-settings  deny  dictate-gtk-panel
+dictate-actions-settings  deny  whisper-rs*
+dictate-actions-settings  deny  ort
+dictate-actions-settings  deny  rustls*
+dictate-actions-settings  deny  socket2
+dictate-actions-settings  deny  httparse
+dictate-actions-settings  deny  webpki-roots
+dictate-actions-settings  deny  libpulse*
+dictate-actions-settings  deny  gtk4*
+dictate-actions-settings  deny  niri-ipc
+dictate-actions-settings  deny-src  std::net
+dictate-actions-settings  deny-src  TcpStream
+dictate-actions-settings  deny-src  TcpListener
+dictate-actions-settings  deny-src  UdpSocket
+dictate-actions-settings  deny-src  SocketAddr
+dictate-actions-settings  deny-src  ToSocketAddrs
+dictate-actions-settings  deny-src  fs::read
+dictate-actions-settings  deny-src  read_to_string
+dictate-actions-settings  deny-src  File::open
+dictate-actions-settings  deny-src  Command::new
+dictate-actions-settings  deny-src  process::Command
+dictate-actions-settings  deny  dictate-text*
+dictate-actions-settings  deny  dictate-actions
+dictate-actions-settings  deny  dictate-actions-panel
+
+# dictate-palette-settings: the window of `dictate-palette settings` (block 12c): that frame and the page of the palette. The same
+# limits.
+dictate-palette-settings  deny  dictate
+dictate-palette-settings  deny  dictate-core
+dictate-palette-settings  deny  dictate-engines
+dictate-palette-settings  deny  dictate-finish
+dictate-palette-settings  deny  dictate-models
+dictate-palette-settings  deny  dictate-config
+dictate-palette-settings  deny  dictate-protocol
+dictate-palette-settings  deny  dictate-ai
+dictate-palette-settings  deny  dictate-net
+dictate-palette-settings  deny  dictate-ui
+dictate-palette-settings  deny  dictate-settings
+dictate-palette-settings  deny  dictate-hotkey
+dictate-palette-settings  deny  dictate-actions*
+dictate-palette-settings  deny  dictate-diagnose*
+dictate-palette-settings  deny  dictate-model-download
+dictate-palette-settings  deny  dictate-gtk-panel
+dictate-palette-settings  deny  whisper-rs*
+dictate-palette-settings  deny  ort
+dictate-palette-settings  deny  rustls*
+dictate-palette-settings  deny  socket2
+dictate-palette-settings  deny  httparse
+dictate-palette-settings  deny  webpki-roots
+dictate-palette-settings  deny  libpulse*
+dictate-palette-settings  deny  gtk4*
+dictate-palette-settings  deny  niri-ipc
+dictate-palette-settings  deny-src  std::net
+dictate-palette-settings  deny-src  TcpStream
+dictate-palette-settings  deny-src  TcpListener
+dictate-palette-settings  deny-src  UdpSocket
+dictate-palette-settings  deny-src  SocketAddr
+dictate-palette-settings  deny-src  ToSocketAddrs
+dictate-palette-settings  deny-src  fs::read
+dictate-palette-settings  deny-src  read_to_string
+dictate-palette-settings  deny-src  File::open
+dictate-palette-settings  deny-src  Command::new
+dictate-palette-settings  deny-src  process::Command
+dictate-palette-settings  deny  dictate-text*
+dictate-palette-settings  deny  dictate-palette
+dictate-palette-settings  deny  dictate-palette-panel
+
+# dictate-diagnose-settings: the window of `dictate-diagnose settings` (block 12c): that frame and the page of the diagnosis. The same
+# limits.
+dictate-diagnose-settings  deny  dictate
+dictate-diagnose-settings  deny  dictate-core
+dictate-diagnose-settings  deny  dictate-engines
+dictate-diagnose-settings  deny  dictate-finish
+dictate-diagnose-settings  deny  dictate-models
+dictate-diagnose-settings  deny  dictate-config
+dictate-diagnose-settings  deny  dictate-protocol
+dictate-diagnose-settings  deny  dictate-ai
+dictate-diagnose-settings  deny  dictate-net
+dictate-diagnose-settings  deny  dictate-ui
+dictate-diagnose-settings  deny  dictate-settings
+dictate-diagnose-settings  deny  dictate-hotkey
+dictate-diagnose-settings  deny  dictate-actions*
+dictate-diagnose-settings  deny  dictate-palette*
+dictate-diagnose-settings  deny  dictate-model-download
+dictate-diagnose-settings  deny  dictate-gtk-panel
+dictate-diagnose-settings  deny  whisper-rs*
+dictate-diagnose-settings  deny  ort
+dictate-diagnose-settings  deny  rustls*
+dictate-diagnose-settings  deny  socket2
+dictate-diagnose-settings  deny  httparse
+dictate-diagnose-settings  deny  webpki-roots
+dictate-diagnose-settings  deny  libpulse*
+dictate-diagnose-settings  deny  gtk4*
+dictate-diagnose-settings  deny  niri-ipc
+dictate-diagnose-settings  deny-src  std::net
+dictate-diagnose-settings  deny-src  TcpStream
+dictate-diagnose-settings  deny-src  TcpListener
+dictate-diagnose-settings  deny-src  UdpSocket
+dictate-diagnose-settings  deny-src  SocketAddr
+dictate-diagnose-settings  deny-src  ToSocketAddrs
+dictate-diagnose-settings  deny-src  fs::read
+dictate-diagnose-settings  deny-src  read_to_string
+dictate-diagnose-settings  deny-src  File::open
+dictate-diagnose-settings  deny-src  Command::new
+dictate-diagnose-settings  deny-src  process::Command
+dictate-diagnose-settings  deny  dictate-text*
+dictate-diagnose-settings  deny  dictate-diagnose
+dictate-diagnose-settings  deny  dictate-diagnose-panel
+
 # --- dictate-text: the program for AI rewriting (from block 8). A tool links the shared leaf crates (`dictate-ai`,
 # `dictate-guard`, later the kits) and never dictation, its internals or another tool (section 2.1). No UI, no audio
-# server: it has no window yet (its settings stay in the settings window until block 12).
+# server: `dictate-text settings` starts the window program next to it (block 12b-2), as `open` of the other tools starts
+# their panel.
 dictate-text  deny  dictate
 dictate-text  deny  dictate-core
 dictate-text  deny  dictate-engines
@@ -511,6 +954,12 @@ dictate-text  deny  dictate-config
 dictate-text  deny  dictate-models
 dictate-text  deny  dictate-ui
 dictate-text  deny  dictate-settings
+dictate-text  deny  dictate-tool-window
+dictate-text  deny  dictate-text-settings
+dictate-text  deny  dictate-actions-settings
+dictate-text  deny  dictate-palette-settings
+dictate-text  deny  dictate-diagnose-settings
+dictate-text  deny  dictate-egui-kit
 dictate-text  deny  dictate-hotkey
 dictate-text  deny  dictate-actions
 dictate-text  deny  dictate-palette
@@ -523,3 +972,298 @@ dictate-text  deny  niri-ipc
 dictate-text  deny  wayland-*
 dictate-text  deny  eframe
 dictate-text  deny  egui
+
+# --- dictate-actions: the program for the text actions on the selection and the palette's question (from block 9). The
+# same limits as `dictate-text`: the shared leaf crates (`dictate-ai`, `dictate-guard`, `dictate-socket`) and never
+# dictation, its internals or another tool (section 2.1); it reads the configuration file itself, without `dictate-config`.
+dictate-actions  deny  dictate
+dictate-actions  deny  dictate-core
+dictate-actions  deny  dictate-engines
+dictate-actions  deny  dictate-finish
+dictate-actions  deny  dictate-protocol
+dictate-actions  deny  dictate-config
+dictate-actions  deny  dictate-models
+dictate-actions  deny  dictate-ui
+dictate-actions  deny  dictate-settings
+dictate-actions  deny  dictate-hotkey
+dictate-actions  deny  dictate-text
+dictate-actions  deny  dictate-palette
+dictate-actions  deny  dictate-diagnose
+dictate-actions  deny  whisper-rs*
+dictate-actions  deny  ort
+dictate-actions  deny  libpulse*
+dictate-actions  deny  gtk4*
+dictate-actions  deny  niri-ipc
+dictate-actions  deny  wayland-*
+dictate-actions  deny  eframe
+dictate-actions  deny  egui
+
+
+# Only the presentation process links GTK and niri. Neither process links the other.
+dictate-actions  deny  dictate-gtk-panel
+dictate-actions  deny  dictate-actions-panel
+dictate-actions  deny  dictate-actions-settings
+dictate-actions  deny  dictate-palette-settings
+dictate-actions  deny  dictate-diagnose-settings
+dictate-actions  deny  dictate-tool-window
+dictate-actions  deny  dictate-egui-kit
+dictate-ui  deny  dictate-actions-panel
+dictate-gtk-panel  deny  dictate-actions-panel
+dictate-actions-panel  deny  dictate
+dictate-actions-panel  deny  dictate-core
+dictate-actions-panel  deny  dictate-engines
+dictate-actions-panel  deny  dictate-finish
+dictate-actions-panel  deny  dictate-models
+dictate-actions-panel  deny  dictate-ai*
+dictate-actions-panel  deny  dictate-protocol
+dictate-actions-panel  deny  dictate-net
+dictate-actions-panel  deny  dictate-config
+dictate-actions-panel  deny  dictate-egui-kit
+dictate-actions-panel  deny  dictate-ui
+dictate-actions-panel  deny  dictate-settings
+dictate-actions-panel  deny  dictate-hotkey
+dictate-actions-panel  deny  dictate-text
+dictate-actions-panel  deny  dictate-actions
+dictate-actions-panel  deny  dictate-palette
+dictate-actions-panel  deny  dictate-diagnose
+dictate-actions-panel  deny  rustls*
+dictate-actions-panel  deny  socket2
+dictate-actions-panel  deny  http*
+dictate-actions-panel  deny  url
+dictate-actions-panel  deny  webpki-roots
+dictate-actions-panel  deny  reqwest
+dictate-actions-panel  deny  ureq*
+dictate-actions-panel  deny  hyper*
+dictate-actions-panel  deny  minreq*
+dictate-actions-panel  deny  attohttpc*
+dictate-actions-panel  deny  isahc*
+dictate-actions-panel  deny  curl*
+dictate-actions-panel  deny  openssl*
+dictate-actions-panel  deny  native-tls
+dictate-actions-panel  deny  tokio*
+dictate-actions-panel  deny  ring
+dictate-actions-panel  deny  whisper-rs*
+dictate-actions-panel  deny  ort
+dictate-actions-panel  deny  libpulse*
+dictate-actions-panel  deny  eframe
+dictate-actions-panel  deny  egui
+dictate-actions-panel  deny  wayland-*
+# Source-level rules (review of PR #104, N6): Cargo trees cannot see std::net or std::fs, so the panel also forbids
+# standard-library networking and direct file I/O in its own sources (palette loading stays in dictate-gtk-kit, and
+# Unix socket shutdown goes through dictate_socket::panel::Interrupt).
+dictate-actions-panel  deny-src  std::net
+dictate-actions-panel  deny-src  TcpStream
+dictate-actions-panel  deny-src  TcpListener
+dictate-actions-panel  deny-src  UdpSocket
+dictate-actions-panel  deny-src  SocketAddr
+dictate-actions-panel  deny-src  ToSocketAddrs
+dictate-actions-panel  deny-src  std::fs
+dictate-actions-panel  deny-src  fs::
+dictate-actions-panel  deny-src  File::open
+dictate-actions-panel  deny-src  OpenOptions
+
+# --- dictate-palette-panel: the window and the command executor of the palette (from block 10c-2), matching
+# `dictate-actions-panel`. It links GTK, niri and the shared socket types, is a client of `dictate-palette.sock` and of the
+# overlay's `ui.sock`, and runs what the user chose through the search path of the session (`dictate-gtk-kit::programs`).
+# It reads no configuration (`dictate-config`) and no key, links no HTTP or TLS crate and no provider client (`url` included:
+# the web search URL is filled in by the program, the panel only checks and opens it), and no program crate.
+dictate-palette-panel  deny  dictate
+dictate-palette-panel  deny  dictate-core
+dictate-palette-panel  deny  dictate-engines
+dictate-palette-panel  deny  dictate-finish
+dictate-palette-panel  deny  dictate-models
+dictate-palette-panel  deny  dictate-ai*
+dictate-palette-panel  deny  dictate-protocol
+dictate-palette-panel  deny  dictate-net
+dictate-palette-panel  deny  dictate-config
+dictate-palette-panel  deny  dictate-egui-kit
+dictate-palette-panel  deny  dictate-ui
+dictate-palette-panel  deny  dictate-settings
+dictate-palette-panel  deny  dictate-hotkey
+dictate-palette-panel  deny  dictate-text
+dictate-palette-panel  deny  dictate-actions
+dictate-palette-panel  deny  dictate-actions-panel
+dictate-palette-panel  deny  dictate-palette
+dictate-palette-panel  deny  dictate-diagnose
+dictate-palette-panel  deny  rustls*
+dictate-palette-panel  deny  socket2
+dictate-palette-panel  deny  http*
+dictate-palette-panel  deny  url
+dictate-palette-panel  deny  webpki-roots
+dictate-palette-panel  deny  reqwest
+dictate-palette-panel  deny  ureq*
+dictate-palette-panel  deny  hyper*
+dictate-palette-panel  deny  minreq*
+dictate-palette-panel  deny  attohttpc*
+dictate-palette-panel  deny  isahc*
+dictate-palette-panel  deny  curl*
+dictate-palette-panel  deny  openssl*
+dictate-palette-panel  deny  native-tls
+dictate-palette-panel  deny  tokio*
+dictate-palette-panel  deny  ring
+dictate-palette-panel  deny  whisper-rs*
+dictate-palette-panel  deny  ort
+dictate-palette-panel  deny  libpulse*
+dictate-palette-panel  deny  eframe
+dictate-palette-panel  deny  egui
+dictate-palette-panel  deny  wayland-*
+# Only the presentation processes link GTK and niri; neither the overlay, the service nor another panel links this one.
+dictate-ui  deny  dictate-palette-panel
+dictate-actions  deny  dictate-palette-panel
+dictate-actions-panel  deny  dictate-palette-panel
+dictate-gtk-panel  deny  dictate-palette-panel
+dictate-gtk-kit  deny  dictate-palette-panel
+# Source-level rules as for the text actions' panel: no stdlib networking and no direct file I/O in the sources of the panel
+# (the palette's files, the configuration and the history are read by the program; `std::fs` stays out of the executor).
+dictate-palette-panel  deny-src  std::net
+dictate-palette-panel  deny-src  TcpStream
+dictate-palette-panel  deny-src  TcpListener
+dictate-palette-panel  deny-src  UdpSocket
+dictate-palette-panel  deny-src  SocketAddr
+dictate-palette-panel  deny-src  ToSocketAddrs
+dictate-palette-panel  deny-src  std::fs
+dictate-palette-panel  deny-src  fs::
+dictate-palette-panel  deny-src  File::open
+dictate-palette-panel  deny-src  OpenOptions
+
+# --- dictate-palette: the command palette as a program of its own (from block 10b-1). The same limits as `dictate-actions`: the
+# shared leaf crates (`dictate-ai`, `dictate-guard`, `dictate-socket`) and never dictation, its internals, the configuration
+# or the wire types of dictation, another tool, a UI or compositor library or either of the two window programs (section
+# 2.1); it reads the configuration file itself, without `dictate-config`. Checked with `-e normal,build` and in the
+# `workspace` set like every crate without an allow list.
+dictate-palette  deny  dictate
+dictate-palette  deny  dictate-core
+dictate-palette  deny  dictate-engines
+dictate-palette  deny  dictate-finish
+dictate-palette  deny  dictate-protocol
+dictate-palette  deny  dictate-config
+dictate-palette  deny  dictate-models
+dictate-palette  deny  dictate-ui
+dictate-palette  deny  dictate-settings
+dictate-palette  deny  dictate-hotkey
+dictate-palette  deny  dictate-text
+dictate-palette  deny  dictate-actions
+dictate-palette  deny  dictate-diagnose
+dictate-palette  deny  whisper-rs*
+dictate-palette  deny  ort
+dictate-palette  deny  libpulse*
+dictate-palette  deny  gtk4*
+dictate-palette  deny  niri-ipc
+dictate-palette  deny  wayland-*
+dictate-palette  deny  eframe
+dictate-palette  deny  egui
+# Only the presentation processes link GTK and niri. Neither the service nor a panel links the other.
+dictate-palette  deny  dictate-gtk-panel
+dictate-palette  deny  dictate-actions-panel
+dictate-palette  deny  dictate-palette-panel
+dictate-palette  deny  dictate-palette-settings
+dictate-palette  deny  dictate-diagnose-settings
+dictate-palette  deny  dictate-tool-window
+dictate-palette  deny  dictate-egui-kit
+# The service starts no program (the window and the commands it chooses run in `dictate-palette-panel`, a child of the overlay;
+# review of block 10b-1, F7). `cargo tree` cannot see a process start, so the source rule does.
+dictate-palette  deny-src  Command::new
+dictate-palette  deny-src  process::Command
+
+# --- dictate-diagnose: the Linux diagnosis as a program of its own (from block 11a). The same limits as `dictate-palette`: the
+# shared leaf crates (`dictate-ai`, `dictate-guard`, `dictate-socket`) and never dictation, its internals, the configuration
+# or the wire types of dictation, another tool, a UI or compositor library or a window program; it reads the configuration
+# file itself. It is the one tool that starts programs (the probes), so there is no source rule against a process start
+# here: the test `processes_start_in_one_place_from_the_fixed_programs` of the crate allows exactly one place.
+dictate-diagnose  deny  dictate
+dictate-diagnose  deny  dictate-core
+dictate-diagnose  deny  dictate-engines
+dictate-diagnose  deny  dictate-finish
+dictate-diagnose  deny  dictate-protocol
+dictate-diagnose  deny  dictate-config
+dictate-diagnose  deny  dictate-models
+dictate-diagnose  deny  dictate-ui
+dictate-diagnose  deny  dictate-settings
+dictate-diagnose  deny  dictate-hotkey
+dictate-diagnose  deny  dictate-text
+dictate-diagnose  deny  dictate-actions
+dictate-diagnose  deny  dictate-palette
+dictate-diagnose  deny  whisper-rs*
+dictate-diagnose  deny  ort
+dictate-diagnose  deny  libpulse*
+dictate-diagnose  deny  gtk4*
+dictate-diagnose  deny  niri-ipc
+dictate-diagnose  deny  wayland-*
+dictate-diagnose  deny  eframe
+dictate-diagnose  deny  egui
+dictate-diagnose  deny  dictate-gtk-panel
+dictate-diagnose  deny  dictate-actions-panel
+dictate-diagnose  deny  dictate-palette-panel
+# The overlay reaches the diagnosis only over a socket.
+dictate-ui  deny  dictate-diagnose
+
+# --- dictate-diagnose-panel: the window of the diagnosis (from block 11b), matching the other two panels. It links GTK, niri
+# and the shared socket types and is a client of `dictate-diagnose.sock` and of the overlay's `ui.sock`. It reads no
+# configuration, no key and no selection, starts no program (test `the_sources_start_no_program_and_read_no_selection` and the
+# source rules below), links no HTTP or TLS crate and no provider client, and no program crate.
+dictate-diagnose-panel  deny  dictate
+dictate-diagnose-panel  deny  dictate-core
+dictate-diagnose-panel  deny  dictate-engines
+dictate-diagnose-panel  deny  dictate-finish
+dictate-diagnose-panel  deny  dictate-models
+dictate-diagnose-panel  deny  dictate-ai*
+dictate-diagnose-panel  deny  dictate-protocol
+dictate-diagnose-panel  deny  dictate-net
+dictate-diagnose-panel  deny  dictate-config
+dictate-diagnose-panel  deny  dictate-egui-kit
+dictate-diagnose-panel  deny  dictate-ui
+dictate-diagnose-panel  deny  dictate-settings
+dictate-diagnose-panel  deny  dictate-hotkey
+dictate-diagnose-panel  deny  dictate-text
+dictate-diagnose-panel  deny  dictate-actions
+dictate-diagnose-panel  deny  dictate-actions-panel
+dictate-diagnose-panel  deny  dictate-palette
+dictate-diagnose-panel  deny  dictate-palette-panel
+dictate-diagnose-panel  deny  dictate-diagnose
+dictate-diagnose-panel  deny  rustls*
+dictate-diagnose-panel  deny  socket2
+dictate-diagnose-panel  deny  http*
+dictate-diagnose-panel  deny  url
+dictate-diagnose-panel  deny  webpki-roots
+dictate-diagnose-panel  deny  reqwest
+dictate-diagnose-panel  deny  ureq*
+dictate-diagnose-panel  deny  hyper*
+dictate-diagnose-panel  deny  minreq*
+dictate-diagnose-panel  deny  attohttpc*
+dictate-diagnose-panel  deny  isahc*
+dictate-diagnose-panel  deny  curl*
+dictate-diagnose-panel  deny  openssl*
+dictate-diagnose-panel  deny  native-tls
+dictate-diagnose-panel  deny  tokio*
+dictate-diagnose-panel  deny  ring
+dictate-diagnose-panel  deny  whisper-rs*
+dictate-diagnose-panel  deny  ort
+dictate-diagnose-panel  deny  libpulse*
+dictate-diagnose-panel  deny  eframe
+dictate-diagnose-panel  deny  egui
+dictate-diagnose-panel  deny  wayland-*
+# Neither the overlay, a service nor another panel links this one.
+dictate-ui  deny  dictate-diagnose-panel
+dictate-actions  deny  dictate-diagnose-panel
+dictate-actions-panel  deny  dictate-diagnose-panel
+dictate-palette  deny  dictate-diagnose-panel
+dictate-palette-panel  deny  dictate-diagnose-panel
+dictate-diagnose  deny  dictate-diagnose-panel
+dictate-diagnose  deny  dictate-diagnose-settings
+dictate-diagnose  deny  dictate-tool-window
+dictate-diagnose  deny  dictate-egui-kit
+dictate-gtk-panel  deny  dictate-diagnose-panel
+dictate-gtk-kit  deny  dictate-diagnose-panel
+# Source-level rules as for the other panels, and no process start.
+dictate-diagnose-panel  deny-src  std::net
+dictate-diagnose-panel  deny-src  TcpStream
+dictate-diagnose-panel  deny-src  TcpListener
+dictate-diagnose-panel  deny-src  UdpSocket
+dictate-diagnose-panel  deny-src  SocketAddr
+dictate-diagnose-panel  deny-src  ToSocketAddrs
+dictate-diagnose-panel  deny-src  std::fs
+dictate-diagnose-panel  deny-src  fs::
+dictate-diagnose-panel  deny-src  File::open
+dictate-diagnose-panel  deny-src  OpenOptions
+dictate-diagnose-panel  deny-src  Command::new
+dictate-diagnose-panel  deny-src  process::Command

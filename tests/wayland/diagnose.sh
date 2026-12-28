@@ -1,14 +1,15 @@
 # Copyright (C) 2026 Daniel Kurdoghlian
 # Pushing Pixels, Vienna <https://pushingpixels.at>
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Prüfungen des Diagnose-Panels von dictate-ui (Block W4, PLAN-wayland.md 6e „Abnahme“), eingebunden von
+# Prüfungen des Diagnose-Panels (`dictate-diagnose-panel`, seit Block 11b ein eigenes Programm, gestartet vom Overlay über
+# `dictate-diagnose open --from-overlay`; Block W4, PLAN-wayland.md 6e „Abnahme“), eingebunden von
 # tests/wayland/run.sh nach actions.sh (nutzt dessen Helfer) und vor lock.sh (die Sperre der Diagnose prüft lock.sh).
-# Gegen den Mock-Daemon mit `diag_*` (tests/wayland/mock_daemon.py): Mod+Shift+I (verschachtelt Alt+Shift+I) öffnet
+# Gegen den Mock mit `diag_*` auf `dictate-diagnose.sock` (tests/wayland/mock_daemon.py): Mod+Shift+I (verschachtelt Alt+Shift+I) öffnet
 # schwebend, fokussiert und 800 breit, ein zweites schließt; Ablauf Profil → Einträge → Fortschritt → Vorschau (pstore
 # als Abschnitt, Feld „What is wrong?“) → Senden → Antwort → Werte → Beleg → Copy report mit `c` (CLIPBOARD byte-genau
 # der Bericht, ohne Klartext der Pseudonyme) → Esc (`diag_clear`); Stop durch Auflegen beim Sammeln und Senden,
 # Schließen mitten im Sammeln; ein Panel zur Zeit über die Kürzel; Boot-Hinweis (erste Frage nach 10 s, Wiederholen bei
-# `busy` und fehlendem Daemon, höchstens 4-mal, Warten während einer Aufnahme, Klick und Kürzel öffnen, Ablauf, danach
+# `busy` und fehlendem Programm, höchstens 4-mal, Warten während einer Aufnahme, Klick und Kürzel öffnen, Ablauf, danach
 # wieder klick-durch). Testtexte des Mocks (`diagmarker`, `geheimhost`, `erika.musterfrau`, Symptom, pstore) dürfen nie
 # ins Log von dictate-ui (Prüfung am Ende von run.sh).
 
@@ -206,8 +207,24 @@ check "close while collecting: hung up" nested_wait 5 more_acts "diag_collect hu
 check "close while collecting: diag_clear" nested_wait 5 more_acts diag_clear "$cl0"
 rm -f "$D/slow_diag"
 
+# --- D5b. A panel that is killed cannot delete its report: the overlay does (security review of PR 111) ----------------------
+focus dictate-test-target
+diag_open || bad "killed panel: open"
+check "killed panel: a report is there" diag_collect
+cl0=$(acts diag_clear) ok0=$(grep -c 'diagnose: diag clear: ok' "$UI_LOG")
+diag_pid=$(panel_field 'w["pid"]')
+if [[ $(readlink "/proc/$diag_pid/exe") == "$(readlink -f "$ROOT/target/release/dictate-diagnose-panel")" ]]; then kill -KILL "$diag_pid"; else bad "killed panel: pid $diag_pid is not the panel"; fi
+check "killed panel: window gone" nested_wait 5 panel_down
+check "killed panel: the overlay deletes the report" nested_wait 5 more_acts diag_clear "$cl0"
+check "killed panel: ... and has it confirmed" nested_wait 5 bash -c "(( \$(grep -c 'diagnose: diag clear: ok' '$UI_LOG') > $ok0 ))"
+
 # --- D6. Ein Panel zur Zeit über die Kürzel: Mod+Shift+I schließt die Textaktionen nur, Mod+I die Diagnose nur ------------
-check "switch: Mod+I opens the text actions" open_panel dictate-test-target
+# Close a real selection session. With empty PRIMARY the service has no ID to clear.
+nested_spawn switchsel python3 "$HERE/target.py" text dictate-test-switch "Selection for panel switch"
+nested_wait 10 has_win dictate-test-switch || bad "switch: selection window"
+nested_wait 5 grep -q '^selected' "$NESTED_DIR/switchsel.log" || bad "switch: selected text"
+check "switch: Mod+I opens the text actions" open_panel dictate-test-switch
+check "switch: grab created a selection" grep -qx 'Selection for panel switch' "$D/grab.txt"
 settle
 check "switch: text actions 720 wide" test "$(panel_width)" = 720
 ac0=$(acts act_clear) dp0=$(acts diag_plan)
@@ -251,14 +268,14 @@ sleep 1
 check "boot hint: one ask when not needed" test "$(since "$t_boot" | grep -c ' diag_boot_hint$')" -eq 1
 check "boot hint: nothing shown when not needed" bash -c "! grep -q 'boot hint: shown' '$UI_LOG'"
 
-# --- D9. busy, fehlender Daemon (Verbindung ohne Antwort), dann „ja“: Hinweis, Klick öffnet, nicht durch zum Fenster -------
+# --- D9. busy, fehlendes Programm (Verbindung ohne Antwort), dann „ja“: Hinweis, Klick öffnet, nicht durch zum Fenster -------
 printf 'busy\ndrop\nshow\n' >"$D/boot_hint"
 b0=$(boot_asks)
 UI_BOOT_MS=1000,1500,8000 restart_ui diagnose || bad "boot hint: restart"
 focus dictate-test-target
-check "boot hint: shown after busy and a missing daemon" nested_wait 10 grep -q 'boot hint: shown' "$UI_LOG"
+check "boot hint: shown after busy and a missing program" nested_wait 10 grep -q 'boot hint: shown' "$UI_LOG"
 check "boot hint: asked three times" test "$(boot_asks)" -eq $((b0 + 3))
-check "boot hint: answers named in the log" bash -c "grep -q 'boot hint: answer busy' '$UI_LOG' && grep -q 'boot hint: answer no daemon' '$UI_LOG'"
+check "boot hint: answers named in the log" bash -c "grep -q 'boot hint: answer busy' '$UI_LOG' && grep -q 'boot hint: answer not running' '$UI_LOG'"
 check "boot hint: overlay shows it" nested_wait 3 overlay_up
 check "boot hint: the overlay takes clicks" nested_wait 3 grep -q 'overlay: input region whole surface' "$UI_LOG"
 sleep 0.3
@@ -278,7 +295,7 @@ sleep 0.5
 check "boot hint: does not come back after the diagnosis" overlay_down
 check "boot hint: input region empty again" grep -q 'overlay: input region empty' "$UI_LOG"
 
-# --- D10. Höchstens vier Fragen, wenn der Daemon sammelt ------------------------------------------------------------------
+# --- D10. Höchstens vier Fragen, wenn das Programm sammelt ------------------------------------------------------------------
 printf 'busy\nbusy\nbusy\nbusy\nbusy\n' >"$D/boot_hint"
 b0=$(boot_asks)
 UI_BOOT_MS=500,700,3000 restart_ui boot-click || bad "boot hint (busy): restart"
@@ -330,6 +347,26 @@ nested_wait 5 panel_down
 sleep 0.5
 check "boot hint (shortcut): does not come back" overlay_down
 
-# Für lock.sh: Oberfläche mit den echten Zeiten, ohne Antwortdatei
+# --- D13. Incomplete installation (block 11c): the overlay names the missing program, and how to install it --------------
 rm -f "$D/boot_hint"
-restart_ui boot-shortcut || bad "diagnose: restart dictate-ui for lock.sh"
+UI_FULL=$UI
+mkdir -p "$D/partial"
+cp "$UI_FULL" "$D/partial/dictate-ui"
+UI=$D/partial/dictate-ui
+restart_ui boot-shortcut || bad "missing programs: restart"
+focus dictate-test-target
+diag_key
+check "missing programs: both named" nested_wait 5 grep -q 'diagnosis: not opened, missing next to dictate-ui: dictate-diagnose, dictate-diagnose-panel' "$UI_LOG"
+check "missing programs: the notice is shown" nested_wait 3 overlay_up
+sleep 0.5 # mapped, now drawn
+nested_shot "$D/diag-missing.png"
+nested_wait 6 overlay_down
+cp "$ROOT/target/release/dictate-diagnose" "$D/partial/"
+diag_key
+check "missing programs: the window program named alone" nested_wait 5 grep -q 'diagnosis: not opened, missing next to dictate-ui: dictate-diagnose-panel$' "$UI_LOG"
+check "missing programs: no panel" panel_down
+nested_wait 6 overlay_down
+UI=$UI_FULL
+
+# Für lock.sh: Oberfläche mit den echten Zeiten, ohne Antwortdatei
+restart_ui missing-programs || bad "diagnose: restart dictate-ui for lock.sh"

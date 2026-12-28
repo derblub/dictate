@@ -1,0 +1,23 @@
+post_install() {
+  cat <<'EOF'
+==> dictate-actions (text actions on the selection): it starts on first use. Enable it, as your user:
+    systemctl --user enable --now dictate-actions.socket
+==> with the niri shortcuts of dictate, Mod+I opens it.
+==> settings: dictate-actions settings
+EOF
+}
+
+post_upgrade() {
+  cat <<'EOF'
+==> dictate-actions: to use the new version, as your user:
+    systemctl --user daemon-reload
+    systemctl --user try-restart dictate-actions.service
+EOF
+}
+
+pre_remove() {
+  cat <<'EOF'
+==> dictate-actions: if you enabled its socket, disable it, as your user (this also works after the removal):
+    systemctl --user disable --now dictate-actions.socket
+EOF
+}

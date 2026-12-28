@@ -27,6 +27,7 @@
 //! `dictate-text`: the program of the units `dictate-text.socket` and `dictate-text.service`.
 //!
 //!     dictate-text [serve] [--socket PATH] [--config PATH]
+//!     dictate-text settings [--config PATH]
 //!
 //! With socket activation it serves the socket systemd passes; otherwise it binds `--socket` (default
 //! `$XDG_RUNTIME_DIR/dictate-text.sock`, or `DICTATE_TEXT_SOCKET`; without either it exits with an error). `--config` is
@@ -40,10 +41,15 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 const USAGE: &str = "usage: dictate-text [serve] [--socket PATH] [--config PATH]\n\
+       dictate-text settings [--config PATH]   opens the AI settings\n\
 AI rewriting of dictated text for dictate. Started by dictate-text.socket; dictation talks to it over its socket.";
 
 fn main() -> ExitCode {
+    dictate_socket::no_core_dump();
     dictate_guard::panic_report::install();
+    if let Some(code) = dictate_socket::settings_window::take_over("dictate-text", USAGE) {
+        return code;
+    }
     let mut socket: Option<PathBuf> = None;
     let mut config = dictate_text::default_config_path();
     let mut args = std::env::args_os().skip(1);

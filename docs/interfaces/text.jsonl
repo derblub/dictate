@@ -1,8 +1,10 @@
 {"case":"rewrite","provider":{"status":200,"body":{"message":{"content":"Hallo, Welt."}}},"request":{"cmd":"rewrite","mode":"clean","text":"hallo welt"},"reply":{"ok":true,"text":"Hallo, Welt."}}
 {"case":"rewrite, the provider fails","provider":{"status":404,"body":{"error":"model 'm1' not found"}},"request":{"cmd":"rewrite","mode":"clean","text":"hallo welt"},"reply":{"ok":false,"error":"AI error: HTTP 404 (model or address not found)"}}
 {"case":"rewrite, timeout","provider":{"status":200,"body":{"message":{"content":"zu spät"}},"delay_ms":1500},"request":{"cmd":"rewrite","mode":"clean","text":"hallo welt"},"reply":{"ok":false,"error":"AI timeout, raw text typed"}}
-{"case":"ai_test","provider":{"status":200,"body":{"message":{"content":"\"Hallo, Welt.\""}}},"request":{"cmd":"ai_test","mode":"clean","text":"hallo welt"},"reply":{"ok":true,"text":"Hallo, Welt."}}
-{"case":"ai_test, unknown mode","request":{"cmd":"ai_test","mode":"nope","text":"x"},"reply":{"ok":false,"error":"unknown mode \"nope\""}}
+{"case":"ai_test","ai":true,"provider":{"status":200,"body":{"message":{"content":"\"Hallo, Welt.\""}}},"request":{"cmd":"ai_test","mode":"clean","text":"hallo welt"},"reply":{"ok":true,"text":"Hallo, Welt."}}
+{"case":"ai_test, unknown mode","ai":true,"request":{"cmd":"ai_test","mode":"nope","text":"x"},"reply":{"ok":false,"error":"unknown mode \"nope\""}}
+{"case":"ai_test while nothing uses AI: nothing is sent","request":{"cmd":"ai_test","mode":"clean","text":"hallo welt"},"reply":{"ok":false,"error":"AI is off, so nothing was sent. Turn on AI for dictation, the text actions or the diagnosis first."}}
+{"case":"ai_test from the window of the palette, which is on from the start","provider":{"status":200,"body":{"message":{"content":"Hallo, Welt."}}},"request":{"cmd":"ai_test","mode":"clean","text":"hallo welt","tool":"dictate-palette"},"reply":{"ok":true,"text":"Hallo, Welt."}}
 {"case":"ai_models","provider":{"status":200,"body":{"models":[{"name":"qwen2.5:7b-instruct"}]}},"request":{"cmd":"ai_models"},"reply":{"ok":true,"models":[{"name":"qwen2.5:7b-instruct"}]}}
 {"case":"unknown request","request":{"cmd":"act_run"},"reply":{"ok":false,"error":"unknown request"}}
 {"case":"missing field","request":{"cmd":"rewrite","mode":"clean"},"reply":{"ok":false,"error":"rewrite needs the string fields mode and text"}}

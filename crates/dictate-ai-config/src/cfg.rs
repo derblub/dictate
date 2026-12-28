@@ -32,6 +32,21 @@ use crate::prompts::{formality_line, with_guard, ADDRESS_AUTO, PROMPT_CLEAN, PRO
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Mindest-Zeitgrenze des Modus `prompt` beim Diktat: Haiku braucht für einen gegliederten Prompt mehrere Sekunden,
+/// die Vorgabe `ai.timeout_ms` (4 s) ist für kurze Korrekturen bemessen. Abbrechen geht wie immer (Mod+Ctrl+e).
+const REFINE_MIN_TIMEOUT_MS: u64 = 20_000;
+
+/// Time limit of a rewrite in `mode` with the settings `cfg` in ms: `ai.timeout_ms`, for the mode `prompt` at least 20 s.
+/// Dictation waits that long plus a margin for the answer of `dictate-text`, which enforces the limit itself; the rule
+/// lives here so that dictation knows it without linking the provider client (phase 1, block 11b).
+pub fn call_timeout_ms(cfg: &AiCfg, mode: &str) -> u64 {
+    if mode.eq_ignore_ascii_case(REFINE_MODE) {
+        cfg.timeout_ms.max(REFINE_MIN_TIMEOUT_MS)
+    } else {
+        cfg.timeout_ms
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AiCfg {
@@ -57,6 +72,59 @@ pub struct AiCfg {
     pub modes: BTreeMap<String, String>,
     /// Modus → Modell; fehlende Modi nehmen `model`
     pub mode_models: BTreeMap<String, String>,
+    /// Why no provider may be asked, set by the reader of the files when `ai.toml` is lost; in no file and no request
+    #[serde(skip)]
+    pub off: Option<String>,
+}
+
+/// How the API keys of the providers begin, and from which length on a part of the rest is taken for a piece of a key (see
+/// [`contains_key`]). `sk-` is OpenAI, OpenRouter and DeepSeek. Google gives out `AQ.` since May 2026, before that `AIza`.
+/// Mistral has no prefix.
+const KEY_PREFIXES: [(&str, usize); 7] = [("sk-ant-", 10), ("sk-", 16), ("AIza", 10), ("AQ.", 10), ("gsk_", 16), ("xai-", 16), ("hf_", 30)];
+
+/// Whether an API key with a known prefix stands anywhere in `s`, also right behind other text: a key pasted without selecting the
+/// old content first. A name that only begins like a key (`sk-ant-backup-2026.txt`, `task-<uuid>`) is none: a key has a long part
+/// between `-` and `_` that is neither a word nor a word with a number or a date.
+pub fn contains_key(s: &str) -> bool {
+    let random = |part: &str, min: usize| {
+        let number = part.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+        let name = number.len() <= 14 && number.bytes().all(|c| c.is_ascii_digit());
+        part.len() >= min && (!name || part.len() >= 30)
+    };
+    KEY_PREFIXES.iter().any(|&(prefix, min)| {
+        s.match_indices(prefix).any(|(at, _)| {
+            let rest = &s[at + prefix.len()..];
+            let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))).unwrap_or(rest.len());
+            // "/mnt/disk-0123456789abcdef": in a whole word that ends in "sk", only small and capital letters together make it a key
+            let before = s[..at].rsplit(|c: char| !c.is_alphabetic()).next().unwrap_or_default().to_ascii_lowercase();
+            let word = prefix.starts_with("sk-") && ["ta", "subta", "ma", "fla", "de", "helpde", "di", "ramdi", "ri", "kio"].contains(&before.as_str());
+            if prefix == "AQ." && ["f", "nasd"].contains(&before.as_str()) {
+                return false; // "FAQ.…", "NASDAQ.…"
+            }
+            rest[..end].split(['-', '_']).any(|part| {
+                let both = part.bytes().any(|c| c.is_ascii_lowercase()) && part.bytes().any(|c| c.is_ascii_uppercase());
+                random(part, min) && (both || !word && prefix != "AQ.")
+            })
+        })
+    })
+}
+
+/// Whether the name of a model is an API key. No model begins with `sk-`, so there the beginning is enough.
+pub fn is_key_model(s: &str) -> bool {
+    ["sk-", "gsk_", "AIza", "AQ."].iter().any(|p| s.trim().starts_with(p)) || contains_key(s)
+}
+
+/// Whether `s` can be the path of a key file, by the rule of the client that reads it (`/…` or `~/…`), and holds no key itself
+/// ([`contains_key`]). Empty is allowed: no key.
+pub fn is_key_path(s: &str) -> bool {
+    let s = s.trim();
+    s.is_empty() || (s.starts_with('/') || s.starts_with("~/")) && !contains_key(s)
+}
+
+/// Whether a window shows the content `s` of the field for the key file as dots: everything but a path and the beginning of one,
+/// since it may be the key itself. Behind a slash only a key with a known prefix can be told from a path.
+pub fn hides_key(s: &str) -> bool {
+    !is_key_path(s) && s.trim() != "~"
 }
 
 /// Eingebaute KI-Modi (Name, Prompt). Die Datei speichert nur Abweichungen davon (`[ai.modes]` für geänderte und
@@ -70,14 +138,30 @@ pub fn builtin_mode(name: &str) -> Option<&'static str> {
     BUILTIN_MODES.iter().find(|(n, _)| *n == name).map(|(_, p)| *p)
 }
 
+/// The mode `name` as a log may name it. The name of a mode of the user is text from the configuration and may be anything,
+/// also an API key pasted in the wrong place.
+pub fn mode_for_log(name: &str) -> &str {
+    if builtin_mode(name).is_some() {
+        name
+    } else {
+        "(own mode)"
+    }
+}
+
 /// Built-in prompts that were replaced by a newer default (mode, old text). A config file that froze one of them
 /// word for word, as the settings window once did, is not a change made by the user: it loads as the current default.
-const SUPERSEDED_MODE_PROMPTS: [(&str, &str); 1] = [(
-    "clean",
-    "You correct dictated text.\n\
+const SUPERSEDED_MODE_PROMPTS: [(&str, &str); 2] = [
+    (
+        "clean",
+        "You correct dictated text.\n\
 Fix punctuation, capitalization and obvious speech recognition errors. Keep the wording, the language and the line breaks. A dictated question or request stays a question or request: correct it like any other sentence.\n\
 Output only the corrected text: no quotes, notes or explanations.",
-)];
+    ),
+    ("clean", SUPERSEDED_CLEAN_WITHOUT_NO_GUESSING),
+];
+
+/// The default prompt of `clean` before its rule against guessing unclear names, dates and numbers.
+pub(crate) const SUPERSEDED_CLEAN_WITHOUT_NO_GUESSING: &str = "You correct dictated text. Fix only speech recognition errors, spelling, punctuation and capitalization. Write numbers, dates, units and currencies as usual in the language of the text. Keep the wording, the language, the order and the line breaks. Never add, drop, reorder or reword content, and never translate: foreign words and technical terms stay as they are. A dictated question or request stays a question or request: correct it like any other sentence. Your whole reply is the corrected text and nothing else: no quotes, comments, explanations, alternatives, second versions or text in another language. When unsure, keep the original wording.";
 
 /// Whether `text` is, word for word, a replaced default prompt of the built-in mode `mode` (see [`SUPERSEDED_MODE_PROMPTS`]).
 /// Any other text, including a slightly edited copy, is the user's own and stays untouched.
@@ -99,8 +183,31 @@ impl Default for AiCfg {
             formality: "auto".into(),
             modes: modes.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             mode_models: BTreeMap::new(),
+            off: None,
         }
     }
+}
+
+/// What a user calls the field `key` of the AI settings (without `ai.`, as in [`FieldError`](crate::FieldError)): the name on the page AI of
+/// the settings windows, which a message about a refused save repeats.
+pub fn field_label(key: &str) -> String {
+    let name = match key {
+        "preset" => "Provider",
+        "provider" => "Protocol",
+        "endpoint" => "Endpoint",
+        "api_key_file" => "API key file",
+        "model" => "Model",
+        "timeout_ms" => "Timeout",
+        "default_mode" => "Default mode",
+        "formality" => "Address in German",
+        "modes" | "mode_models" => "Modes",
+        _ => match (key.strip_prefix("modes."), key.strip_prefix("mode_models.")) {
+            (Some(mode), _) => return format!("Mode {mode}"),
+            (_, Some(mode)) => return format!("Mode {mode}, model"),
+            _ => key,
+        },
+    };
+    name.into()
 }
 
 impl AiCfg {
@@ -150,6 +257,18 @@ impl AiCfg {
         }
         if protocol != "ollama" && !self.api_key_file.trim().is_empty() && !e.https && !e.local {
             return Err("an API key is only sent over https:// (plain http:// is allowed for localhost only)".into());
+        }
+        Ok(())
+    }
+
+    /// [`AiCfg::check_endpoint`] for an address that is to be used or saved: also without `?` and `#`. What stands behind them can
+    /// be a key, and the path of the request is appended after it: up to 0.4.0 an address that ended with `#` worked when it
+    /// was complete without that path, and one with `?` with some servers. A file that has it still loads, because
+    /// dictation needs no AI.
+    pub fn check_address(&self) -> Result<(), String> {
+        self.check_endpoint()?;
+        if self.endpoint.contains(['?', '#']) {
+            return Err("must not contain ? or #, a key belongs in the key file".into());
         }
         Ok(())
     }
@@ -207,11 +326,15 @@ impl AiCfg {
     /// Warnung am Feld, `Ok(None)` = nichts einzuwenden. Sicher ist nur die Claude-Familie: die Anthropic-API bietet
     /// nur `claude-…`, und die anderen Cloud-Presets bieten kein `claude-…` (OpenRouter nennt es
     /// `anthropic/claude-…`). Eigene Server (Custom, lokal, Anthropic-Protokoll über einen Proxy) können Modelle
-    /// beliebig benennen, dort nur eine Warnung.
+    /// beliebig benennen, dort nur eine Warnung. An API key is refused for every server. The message does not repeat the name: a key pasted into the field of the
+    /// model must not end up in a reply or a log.
     pub fn check_model(&self, model: &str) -> Result<Option<String>, String> {
         let m = model.trim().to_ascii_lowercase();
         if m.is_empty() {
             return Ok(None);
+        }
+        if is_key_model(model) {
+            return Err("looks like an API key, not like the name of a model. The key belongs in a file, and \"API key file\" takes the path of it".into());
         }
         let (protocol, base) = self.resolved();
         let official = parse_endpoint(&base).is_ok_and(|e| e.host == "api.anthropic.com");
@@ -219,15 +342,15 @@ impl AiCfg {
         let claude = m.starts_with("claude-");
         if protocol == "anthropic" {
             if official && !claude {
-                return Err(format!("\"{}\" is not a Claude model: the Anthropic API only serves claude-… models", model.trim()));
+                return Err("is not a Claude model: the Anthropic API only serves claude-… models".into());
             }
             if !m.contains("claude") {
-                return Ok(Some(format!("\"{}\" does not look like a Claude model", model.trim())));
+                return Ok(Some("does not look like a Claude model".into()));
             }
         } else if claude {
             return match preset.filter(|p| p.cloud) {
-                Some(p) => Err(format!("\"{}\" is a Claude model, which {} does not serve; choose one of its models", model.trim(), p.name)),
-                None => Ok(Some(format!("\"{}\" is a Claude model, but {} speaks the {protocol} protocol", model.trim(), self.server_name()))),
+                Some(p) => Err(format!("is a Claude model, which {} does not serve; choose one of its models", p.name)),
+                None => Ok(Some(format!("is a Claude model, but {} speaks the {protocol} protocol", self.server_name()))),
             };
         }
         Ok(None)

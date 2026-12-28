@@ -24,8 +24,12 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! Katalog bekannter Modelle und Liste der installierten Dateien. Heruntergeladen wird im Einstellungsfenster
-//! (Fortschritt, SHA-256-Prüfung), der Daemon liefert hier nur die Daten für `list_models`.
+//! Model catalog, local file checks and verification receipts. Transfers live in `dictate-model-download`.
+
+#[cfg(feature = "verification")]
+pub mod upgrade_status;
+#[cfg(feature = "verification")]
+pub mod verification;
 
 pub const SILERO_VAD_FILE: &str = "ggml-silero-v5.1.2.bin";
 pub const SILERO_VAD_ID: &str = "silero-v5.1.2";
@@ -112,6 +116,10 @@ pub fn expand_tilde(p: &str) -> std::path::PathBuf {
 }
 
 use serde_json::{json, Value};
+// the guard of the test directories, shared by the tests of every crate (only for tests, std only)
+#[cfg(test)]
+#[path = "../../../tests/test_dir/mod.rs"]
+mod test_dir;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Engine {
@@ -151,8 +159,128 @@ pub struct CatalogEntry {
 }
 
 impl CatalogEntry {
-    pub fn disk_bytes(&self) -> u64 {
+    pub fn includes_fp32(&self) -> bool {
+        self.id == PARAKEET_INT8_ID && Memory::system().prefers_fp32()
+    }
+
+    /// The base files alone determine whether recognition is available.
+    pub fn base_bytes(&self) -> u64 {
         self.files.iter().map(|file| file.size).sum()
+    }
+
+    pub fn disk_bytes(&self) -> u64 {
+        self.base_bytes() + if self.includes_fp32() { FP32_BYTES } else { 0 }
+    }
+
+    pub fn expected_ram_mib(&self) -> Option<u32> {
+        if self.includes_fp32() {
+            Some(2480)
+        } else {
+            self.ram_mib
+        }
+    }
+}
+
+// Keep the base model and optional encoder on the same immutable export.
+macro_rules! parakeet_url {
+    ($file:literal) => {
+        concat!("https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/96a516af41686ac16739edcdf3f3292d8cab5789/", $file)
+    };
+}
+
+/// The optional encoder shares the int8 bundle's decoder, joiner, preprocessor and vocabulary.
+pub const FP32_ENCODER: [CatalogFile; 2] = [
+    CatalogFile {
+        name: "encoder-model.onnx",
+        url: parakeet_url!("encoder-model.onnx"),
+        sha256: "98a74b21b4cc0017c1e7030319a4a96f4a9506e50f0708f3a516d02a77c96bb1",
+        size: 41_770_866,
+    },
+    CatalogFile {
+        name: "encoder-model.onnx.data",
+        url: parakeet_url!("encoder-model.onnx.data"),
+        sha256: "9a22d372c51455c34f13405da2520baefb7125bd16981397561423ed32d24f36",
+        size: 2_435_420_160,
+    },
+];
+pub const FP32_BYTES: u64 = FP32_ENCODER[0].size + FP32_ENCODER[1].size;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Memory {
+    total_kib: Option<u64>,
+    limit_kib: Option<u64>,
+}
+
+impl Memory {
+    pub fn system() -> Self {
+        static MEMORY: std::sync::OnceLock<Memory> = std::sync::OnceLock::new();
+        *MEMORY.get_or_init(|| {
+            #[cfg(target_os = "linux")]
+            {
+                Self::read(std::path::Path::new("/proc/meminfo")).with_cgroup(std::path::Path::new("/proc/self/cgroup"), std::path::Path::new("/sys/fs/cgroup"))
+            }
+            #[cfg(not(target_os = "linux"))]
+            Self { total_kib: None, limit_kib: None }
+        })
+    }
+
+    fn read(path: &std::path::Path) -> Self {
+        let info = std::fs::read_to_string(path).ok();
+        let total_kib = info.as_deref().and_then(|text| {
+            let mut fields = text.lines().find_map(|line| line.strip_prefix("MemTotal:"))?.split_whitespace();
+            let kib = fields.next()?.parse().ok()?;
+            (fields.next()? == "kB" && fields.next().is_none()).then_some(kib)
+        });
+        Self { total_kib, limit_kib: None }
+    }
+
+    // A unit can inherit a tighter limit even when its own limit is missing or unlimited.
+    fn with_cgroup(mut self, membership: &std::path::Path, root: &std::path::Path) -> Self {
+        let Ok(groups) = std::fs::read_to_string(membership) else { return self };
+        self.limit_kib = groups
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.splitn(3, ':');
+                let id = fields.next()?;
+                let controllers = fields.next()?;
+                let path = std::path::Path::new(fields.next()?.strip_prefix('/')?);
+                if path.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+                    return None;
+                }
+                let (mount, file) = if id == "0" && controllers.is_empty() {
+                    (root.to_owned(), "memory.max")
+                } else if controllers.split(',').any(|controller| controller == "memory") {
+                    (root.join("memory"), "memory.limit_in_bytes")
+                } else {
+                    return None;
+                };
+                path.ancestors()
+                    .filter_map(|ancestor| {
+                        let text = std::fs::read_to_string(mount.join(ancestor).join(file)).ok()?;
+                        let bytes = text.trim().parse::<u64>().ok()?;
+                        // v1 represents unlimited memory as LONG_MAX rounded down to a page.
+                        const V1_UNLIMITED: u64 = (i64::MAX as u64) & !0xffff;
+                        (file == "memory.max" || bytes < V1_UNLIMITED).then_some(bytes / 1024)
+                    })
+                    .min()
+            })
+            .min();
+        self
+    }
+
+    pub fn prefers_fp32(self) -> bool {
+        const THRESHOLD: u64 = 16 * 1024 * 1024;
+        self.total_kib.is_some_and(|kib| kib >= THRESHOLD) && self.limit_kib.is_none_or(|kib| kib >= THRESHOLD)
+    }
+
+    pub fn description(self) -> String {
+        match self.total_kib {
+            Some(kib) => {
+                let limit = self.limit_kib.map(|n| format!(", {} MiB cgroup limit", n / 1024)).unwrap_or_default();
+                format!("{} MiB RAM{limit}, 16 GiB threshold", kib / 1024)
+            }
+            None => "RAM unknown".into(),
+        }
     }
 }
 
@@ -161,25 +289,25 @@ impl CatalogEntry {
 const PARAKEET_FILES: &[CatalogFile] = &[
     CatalogFile {
         name: "nemo128.onnx",
-        url: "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce/nemo128.onnx",
+        url: parakeet_url!("nemo128.onnx"),
         sha256: "a9fde1486ebfcc08f328d75ad4610c67835fea58c73ba57e3209a6f6cf019e9f",
         size: 139_764,
     },
     CatalogFile {
         name: "encoder-model.int8.onnx",
-        url: "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce/encoder-model.int8.onnx",
+        url: parakeet_url!("encoder-model.int8.onnx"),
         sha256: "6139d2fa7e1b086097b277c7149725edbab89cc7c7ae64b23c741be4055aff09",
         size: 652_183_999,
     },
     CatalogFile {
         name: "decoder_joint-model.int8.onnx",
-        url: "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce/decoder_joint-model.int8.onnx",
+        url: parakeet_url!("decoder_joint-model.int8.onnx"),
         sha256: "eea7483ee3d1a30375daedc8ed83e3960c91b098812127a0d99d1c8977667a70",
         size: 18_202_004,
     },
     CatalogFile {
         name: "vocab.txt",
-        url: "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce/vocab.txt",
+        url: parakeet_url!("vocab.txt"),
         sha256: "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
         size: 93_939,
     },
@@ -266,7 +394,7 @@ pub const CATALOG: &[CatalogEntry] = &[
         vram_mib: None,
         license: "MIT",
         attribution: "Silero Team; GGML conversion by ggml-org",
-        note: "Silero voice activity detection (needed next to every Whisper model).",
+        note: "Silero voice activity detection (needed next to every speech model).",
     },
     CatalogEntry {
         id: PARAKEET_INT8_ID,
@@ -281,7 +409,7 @@ pub const CATALOG: &[CatalogEntry] = &[
         vram_mib: Some(0),
         license: "CC-BY-4.0",
         attribution: "© NVIDIA; ONNX export and quantization by istupakov",
-        note: "Parakeet TDT 0.6B v3, int8 quantized, runs on the CPU with ONNX Runtime.",
+        note: "Parakeet TDT 0.6B v3 on CPU. At 16 GiB RAM or more, includes an fp32 encoder (+2.3 GiB).",
     },
 ];
 
@@ -336,7 +464,19 @@ fn non_empty_file(path: &std::path::Path) -> bool {
     path.metadata().is_ok_and(|meta| meta.is_file() && meta.len() > 0)
 }
 
+pub fn is_managed_parakeet(dir: &std::path::Path) -> bool {
+    let managed = parakeet_int8_path();
+    dir == managed || matches!((dir.canonicalize(), managed.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
 pub fn parakeet_folder_present(dir: &std::path::Path) -> bool {
+    folder_present(dir, is_managed_parakeet(dir))
+}
+
+fn folder_present(dir: &std::path::Path, managed: bool) -> bool {
+    if managed {
+        return PARAKEET_FILES.iter().all(|file| dir.join(file.name).symlink_metadata().is_ok_and(|meta| meta.is_file() && meta.len() > 0));
+    }
     non_empty_file(&dir.join("nemo128.onnx"))
         && (non_empty_file(&dir.join("encoder-model.int8.onnx")) || non_empty_file(&dir.join("encoder-model.onnx")))
         && (non_empty_file(&dir.join("decoder_joint-model.int8.onnx")) || non_empty_file(&dir.join("decoder_joint-model.onnx")))
@@ -483,9 +623,36 @@ pub fn list_json() -> Value {
     list_json_in(&models_dir())
 }
 
+fn default_model_entry_path(name: &str) -> String {
+    if dirs::data_dir().is_some_and(|dir| dirs::home_dir().is_some_and(|home| dir == home.join(".local/share"))) {
+        format!("~/.local/share/dictate/models/{name}")
+    } else {
+        models_dir().join(name).display().to_string()
+    }
+}
+
+/// Default model for the enabled engines, before any user override.
+pub fn default_model() -> String {
+    if default_model_id() == PARAKEET_INT8_ID {
+        parakeet_int8_path().display().to_string()
+    } else {
+        default_model_entry_path("ggml-large-v3-turbo-q5_0.bin")
+    }
+}
+
+/// Default VAD model, also used with Parakeet.
+pub fn default_vad_model() -> String {
+    if default_model_id() == PARAKEET_INT8_ID {
+        models_dir().join(SILERO_VAD_FILE).display().to_string()
+    } else {
+        default_model_entry_path(SILERO_VAD_FILE)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
 
     #[test]
     fn catalog_is_consistent() {
@@ -494,7 +661,7 @@ mod tests {
             assert!(ids.insert(entry.id), "{}", entry.id);
             assert!(!entry.files.is_empty() && !entry.license.is_empty() && !entry.attribution.is_empty());
             let mut names = std::collections::HashSet::new();
-            for file in entry.files {
+            for file in entry.files.iter().chain(FP32_ENCODER.iter().filter(|_| entry.id == PARAKEET_INT8_ID)) {
                 assert!(names.insert(file.name), "{}", file.name);
                 assert!(file.url.starts_with("https://huggingface.co/"), "{}", entry.id);
                 assert_eq!(file.url.rsplit('/').next(), Some(file.name));
@@ -509,6 +676,87 @@ mod tests {
     }
 
     #[test]
+    fn managed_base_must_not_fall_through_to_an_unverified_graph() {
+        let dir = TestDir::new("managed-parakeet");
+        for name in ["nemo128.onnx", "decoder_joint-model.int8.onnx", "vocab.txt", "encoder-model.onnx"] {
+            std::fs::write(dir.join(name), b"graph").unwrap();
+        }
+        assert!(!folder_present(&dir, true));
+        std::fs::write(dir.join("encoder-model.onnx.data"), b"changed").unwrap();
+        assert!(!folder_present(&dir, true));
+        assert!(folder_present(&dir, false));
+        std::fs::write(dir.join("encoder-model.int8.onnx"), b"base").unwrap();
+        assert!(folder_present(&dir, true));
+    }
+
+    #[test]
+    fn cgroup_uses_the_lowest_ancestor_limit_and_ignores_max() {
+        let dir = TestDir::new("memory-limit");
+        let proc = dir.join("cgroup");
+        let info = dir.join("meminfo");
+        let read = || Memory::read(&info).with_cgroup(&proc, &dir);
+        std::fs::write(&info, "MemTotal: 67108864 kB").unwrap();
+        std::fs::write(&proc, "1:name=systemd:/other\n0::/slice/unit\n").unwrap();
+        let leaf = dir.join("slice/unit");
+        std::fs::create_dir_all(&leaf).unwrap();
+        let parent = dir.join("slice/memory.max");
+        std::fs::write(&parent, "2147483648\n").unwrap();
+        std::fs::write(leaf.join("memory.max"), "max\n").unwrap();
+        assert!(!read().prefers_fp32());
+        assert!(read().description().contains("2048 MiB"));
+        std::fs::write(&parent, "max").unwrap();
+        assert!(read().prefers_fp32());
+        std::fs::write(leaf.join("memory.max"), "17179869183").unwrap();
+        assert!(!read().prefers_fp32());
+        std::fs::write(leaf.join("memory.max"), "17179869184").unwrap();
+        assert!(read().prefers_fp32());
+        std::fs::write(&info, "MemTotal: 4194304 kB").unwrap();
+        assert!(!read().prefers_fp32());
+    }
+
+    #[test]
+    fn cgroup_v1_memory_limit_handles_missing_unlimited_and_hybrid_hierarchies() {
+        let dir = TestDir::new("memory-v1");
+        let proc = dir.join("cgroup");
+        let info = dir.join("meminfo");
+        let read = || Memory::read(&info).with_cgroup(&proc, &dir);
+        std::fs::write(&info, "MemTotal: 67108864 kB").unwrap();
+        assert_eq!(read().limit_kib, None);
+        std::fs::write(&proc, "2:cpu,memory:/slice/unit\n0::/slice/unit\n").unwrap();
+        assert_eq!(read().limit_kib, None);
+        let parent = dir.join("memory/slice");
+        std::fs::create_dir_all(parent.join("unit")).unwrap();
+        let limit = parent.join("memory.limit_in_bytes");
+        std::fs::write(&limit, "2147483648\n").unwrap();
+        assert!(!read().prefers_fp32());
+        assert_eq!(read().limit_kib, Some(2 * 1024 * 1024));
+        std::fs::write(&limit, "9223372036854771712\n").unwrap();
+        assert_eq!(read().limit_kib, None);
+        assert!(read().prefers_fp32());
+        std::fs::write(parent.join("unit/memory.limit_in_bytes"), "17179869184").unwrap();
+        assert!(read().prefers_fp32());
+        std::fs::write(dir.join("memory.max"), "4294967296").unwrap();
+        assert_eq!(read().limit_kib, Some(4 * 1024 * 1024));
+        std::fs::write(&proc, "2:memory:/slice/unit\n").unwrap();
+        assert_eq!(read().limit_kib, Some(16 * 1024 * 1024));
+    }
+
+    #[test]
+    fn encoder_memory_boundary_and_unavailable_proc() {
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-meminfo-{}", std::process::id())));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("meminfo");
+        assert!(!Memory::read(&path).prefers_fp32());
+        assert!(!Memory::read(&dir).prefers_fp32());
+        for (total, expected) in
+            [("16672358 kB", false), ("16777215 kB", false), ("16777216 kB", true), ("33554432 kB", true), ("16777216 MB", false), ("? kB", false)]
+        {
+            std::fs::write(&path, format!("MemFree: 99999999 kB\nMemTotal:  {total}\n")).unwrap();
+            assert_eq!(Memory::read(&path).prefers_fp32(), expected);
+        }
+    }
+
+    #[test]
     fn parakeet_int8_catalog_entry() {
         let entry = find("parakeet-tdt-0.6b-v3-int8").unwrap();
         assert_eq!(entry.engine, Engine::Parakeet);
@@ -519,14 +767,14 @@ mod tests {
         assert!(languages.contains(&"de"));
         let names: Vec<_> = entry.files.iter().map(|file| file.name).collect();
         assert_eq!(names, ["nemo128.onnx", "encoder-model.int8.onnx", "decoder_joint-model.int8.onnx", "vocab.txt"]);
-        assert_eq!(entry.disk_bytes(), 670_619_706);
+        assert_eq!(entry.base_bytes(), 670_619_706);
+        assert_eq!(entry.disk_bytes(), if Memory::system().prefers_fp32() { 3_147_810_732 } else { 670_619_706 });
         assert_eq!(entry.vram_mib, Some(0));
     }
 
     #[test]
     fn installed_lists_only_bin_files() {
-        let d = std::env::temp_dir().join(format!("dictate-models-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let d = TestDir::at(std::env::temp_dir().join(format!("dictate-models-{}", std::process::id())));
         std::fs::create_dir_all(d.join("sub.bin")).unwrap();
         std::fs::write(d.join("b.bin"), [0u8; 10]).unwrap();
         std::fs::write(d.join("a.bin"), [0u8; 3]).unwrap();
@@ -538,7 +786,6 @@ mod tests {
         assert_eq!(j["catalog"][0]["id"], "large-v3-turbo-q5_0");
         assert!(j["catalog"][0]["sha256"].is_string());
         assert!(installed_in(&d.join("missing")).is_empty());
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -555,8 +802,7 @@ mod tests {
         assert_eq!(vad.id, SILERO_VAD_ID);
         assert_eq!(vad.engine, Engine::SileroVad);
 
-        let dir = std::env::temp_dir().join(format!("dictate-default-models-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-default-models-{}", std::process::id())));
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(missing_default_entries_in(&dir).iter().map(|e| e.id).collect::<Vec<_>>(), vec![default.id, vad.id]);
 
@@ -566,7 +812,7 @@ mod tests {
                 std::fs::create_dir_all(&sub).unwrap();
                 sub
             } else {
-                dir.clone()
+                dir.to_path_buf()
             };
             for file in entry.files {
                 std::fs::File::create(base.join(file.name)).unwrap().set_len(file.size).unwrap();
@@ -585,13 +831,11 @@ mod tests {
         install_entry(vad);
         assert!(is_entry_installed_in(vad, &dir));
         assert!(missing_default_entries_in(&dir).is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn configured_paths_present_checks_model_and_vad() {
-        let dir = std::env::temp_dir().join(format!("dictate-configured-models-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-configured-models-{}", std::process::id())));
         std::fs::create_dir_all(&dir).unwrap();
         let whisper = dir.join("model.bin");
         let vad = dir.join("vad.bin");
@@ -615,8 +859,6 @@ mod tests {
             std::fs::write(parakeet.join(name), b"x").unwrap();
         }
         assert_eq!(configured_paths_present(&model, &vad), cfg!(feature = "onnx"));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -632,8 +874,7 @@ mod tests {
 
     #[test]
     fn startup_problem_names_the_real_cause() {
-        let dir = std::env::temp_dir().join(format!("dictate-problem-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-problem-{}", std::process::id())));
         let parakeet = dir.join("parakeet");
         std::fs::create_dir_all(&parakeet).unwrap();
         for name in ["nemo128.onnx", "encoder-model.int8.onnx", "decoder_joint-model.int8.onnx", "vocab.txt"] {
@@ -667,13 +908,11 @@ mod tests {
         if !cfg!(feature = "onnx") {
             assert_eq!(configured_paths_problem(&parakeet, &vad), Some(ModelProblem::EngineUnavailable(NO_ONNX)));
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn engine_gpu_and_display_name_for_paths() {
-        let dir = std::env::temp_dir().join(format!("dictate-engine-path-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-engine-path-{}", std::process::id())));
         let parakeet = dir.join("parakeet-custom");
         std::fs::create_dir_all(&parakeet).unwrap();
         let whisper = dir.join("ggml-small.bin");
@@ -694,6 +933,5 @@ mod tests {
         assert_eq!(display_name(&in_dir.display().to_string()), "ggml-small.bin");
         assert_eq!(display_name("/opt/models/custom.bin"), "/opt/models/custom.bin");
         assert_eq!(display_name("   "), "");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

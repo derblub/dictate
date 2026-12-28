@@ -40,7 +40,7 @@
   },
   {
     "reply": {
-      "error": "parsing <dir>/cfg/config.toml: TOML parse error at line 1, column 19\n  |\n1 | language = [broken\n  |                   ^\nunclosed array, expected `]`\n",
+      "error": "parsing <dir>/cfg/config.toml: not a valid TOML file (line 1: unclosed array, expected `]`)",
       "ok": false
     },
     "request": {

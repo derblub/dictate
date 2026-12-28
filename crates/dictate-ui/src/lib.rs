@@ -27,39 +27,36 @@
 //! Teile von `dictate-ui` (Wayland-Oberfläche, PLAN-wayland.md) ohne GTK und ohne Wayland: Haltelogik, Tastenzustand,
 //! das Modell des Overlays und die Logik der Textausgabe (Warteschlange, Wege, Belegung der virtuellen Tastatur). Die
 //! Bibliothek enthält sie für die Unit-Tests; das Binary `dictate-ui` (`src/bin/dictate-ui/`) benutzt sie. Darum nur
-//! `std`, `libc`, `serde_json`, `dictate-config`, `dictate-protocol` und `dictate-guard` (Überschreiben von Text,
-//! Codeblöcke) als Abhängigkeiten. Dazu ab W3 der Automat und das Markdown des Panels der Textaktionen (`panel`,
-//! `markdown`) und die Sperr-Erkennung über logind (`lock`, ohne D-Bus). Ab W5 die Befehlspalette ohne GTK und ohne
+//! `std`, `libc`, `serde_json`, `dictate-protocol` und `dictate-guard` (Überschreiben von Text,
+//! Codeblöcke) als Abhängigkeiten. Dazu die Sperr-Erkennung über logind (`lock`, ohne D-Bus). Ab W5 die Befehlspalette ohne GTK und ohne
 //! niri-Typen: Kontext aus niri (`pal_context`), Ausführer mit Suchpfad und Wirt (`pal_exec`), Prüfung der Adressen
 //! (`pal_url`), dazu der Automat ihres Panels (`cmdpal`) und der Besitz der Aufnahme zwischen Fenster und Palette
 //! (`voice_owner`).
 //!
 //! Geteilt mit anderen Programmen (Phase 1, Block 7 von `PLAN-phase-1-core-split.md`): Palette, Pixelwelle und
 //! Dateihelfer liegen in `dictate-gtk-kit`, der Steuer-Socket der Kürzel in `dictate-protocol` (`ctl`); sie stehen hier
-//! unter den alten Namen weiter zur Verfügung.
+//! unter den alten Namen weiter zur Verfügung. Since block 9c the input gate (`gate`), the markdown of the panels
+//! (`markdown`) and the items, keys and placement math the panels share (`dictate_gtk_kit::panel`, re-exported by
+//! `panel`) live in `dictate-gtk-kit` too, and the GTK window of the panels in `dictate-gtk-panel`. Since block 9c-2b the
+//! automaton of the panel session on `ui.sock` (`panel_link`, wire types in `dictate-socket`).
 
-pub use dictate_gtk_kit::{fsutil, palette, wave};
+pub use dictate_gtk_kit::{fsutil, gate, markdown, palette, wave};
 pub use dictate_protocol::ctl;
 
 pub mod boot_hint;
-pub mod cmdpal;
-pub mod diag_notes;
-pub mod diag_panel;
 pub mod fake_keys;
-pub mod gate;
 pub mod hold;
 pub mod keymap;
 pub mod keys;
 pub mod last_text;
 pub mod lock;
-pub mod markdown;
 pub mod media;
 pub mod output;
-pub mod pal_context;
-pub mod pal_exec;
-pub mod pal_url;
-pub mod panel;
+pub use dictate_gtk_kit::panel;
+pub mod panel_link;
 pub mod selection;
 pub mod sysfs;
+#[cfg(test)]
+mod test_dir;
 pub mod view;
 pub mod voice_owner;

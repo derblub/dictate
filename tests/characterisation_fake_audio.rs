@@ -122,7 +122,8 @@ impl AudioSource for FixtureAudio {
 
 struct Daemon {
     sock: PathBuf,
-    dir: PathBuf,
+    /// the directory goes with its guard, after the `Drop` of this struct ran
+    _dir: daemon_common::TempDir,
     open_recordings: Arc<AtomicUsize>,
     sent: Arc<AtomicUsize>,
     handle: Option<std::thread::JoinHandle<Result<()>>>,
@@ -139,9 +140,6 @@ impl Daemon {
             backend: Arc::new(MockBackend(ctl)),
             audio: Arc::new(FixtureAudio { pcm: Arc::new(fixture_pcm()), fail, open_recordings: open_recordings.clone(), sent: sent.clone() }),
             history: dir.join("state/dictate/history.jsonl"),
-            act_ttl: dictate::actions::store::TTL,
-            palette_env: None,
-            diagnose: dictate::diagnose::service::DiagDeps::unavailable(),
             client_uid: dictate::protocol::peer::own_uid(),
         };
         let s2 = sock.clone();
@@ -151,7 +149,7 @@ impl Daemon {
             assert!(t.elapsed() < Duration::from_secs(5), "daemon did not come up");
             std::thread::sleep(Duration::from_millis(5));
         }
-        Daemon { sock, dir, open_recordings, sent, handle: Some(handle) }
+        Daemon { sock, _dir: dir, open_recordings, sent, handle: Some(handle) }
     }
 
     fn cmd(&self, name: &str) -> String {
@@ -187,7 +185,6 @@ impl Drop for Daemon {
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 

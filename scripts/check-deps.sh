@@ -5,14 +5,16 @@
 # Step `deps` of scripts/check.sh: no workspace crate links a package that scripts/deps-policy.txt forbids for it, and
 # a crate with an allow list links nothing else.
 #
-# Policy line: `crate deny|allow package-pattern [feature-set]`, whitespace separated (format: header of
-# scripts/deps-policy.txt). `deny`: no package of the crate's tree may match. `allow`: once a crate has one allow rule,
-# every package of its tree must match an allow rule of the crate for that feature set (a rule without a set counts in
-# every set); anything else fails, also a package that only comes with an allowed one. Every other line that is not
-# blank and does not start with `#` is an error: wrong field count, a verb other than `deny` or `allow`, an unknown
-# feature set, a `#` inside a rule (comments go on their own line), a crate
-# that is not a workspace member. A missing, unreadable or rule-less policy file is an error as well. Nothing is skipped
-# silently.
+# Policy line: `crate deny|allow package-pattern [feature-set]`, or `crate deny-src source-token`, whitespace separated
+# (format: header of scripts/deps-policy.txt). `deny`: no package of the crate's tree may match. `allow`: once a crate
+# has one allow rule, every package of its tree must match an allow rule of the crate for that feature set (a rule
+# without a set counts in every set); anything else fails, also a package that only comes with an allowed one.
+# `deny-src`: no non-test, non-comment Rust source under the crate's `src/` directory may contain the given token
+# (catches standard-library imports such as `std::net` or `std::fs` that `cargo tree` cannot see). Every other line
+# that is not blank and does not start with `#` is an error: wrong field count, a verb other than `deny`, `allow` or
+# `deny-src`, an unknown feature set (or a feature set on `deny-src`), a `#` inside a rule (comments go on their own
+# line), a crate that is not a workspace member. A missing, unreadable or rule-less policy file is an error as well.
+# Nothing is skipped silently.
 #
 # Feature sets. Each rule is checked in the sets it names; a rule without a fourth field is checked in all of them:
 #   no-default    cargo tree -p <crate> --no-default-features
@@ -69,16 +71,22 @@ case "${1:-}" in
   *) echo "Usage: scripts/check-deps.sh [--list | --only crate,crate]" >&2; exit 2 ;;
 esac
 
-# Workspace members and their features: "name feature feature ..." per line. A failing cargo metadata is an error.
-members=$(cargo metadata --offline --locked --no-deps --format-version 1 |
-  python3 -c 'import json, sys; [print(p["name"], *sorted(p["features"])) for p in json.load(sys.stdin)["packages"]]') ||
+# Workspace members, their directories and their features. A failing cargo metadata is an error.
+meta_json=$(cargo metadata --offline --locked --no-deps --format-version 1) ||
   fail "cargo metadata did not run (stale Cargo.lock or packages missing from the cache? CI runs cargo fetch --locked first)"
+members=$(python3 -c 'import json, sys; [print(p["name"], *sorted(p["features"])) for p in json.load(sys.stdin)["packages"]]' <<<"$meta_json")
+member_dirs=$(python3 -c 'import json, os, sys; [print(p["name"] + "\t" + os.path.dirname(p["manifest_path"])) for p in json.load(sys.stdin)["packages"]]' <<<"$meta_json")
 is_member() { printf '%s\n' "$members" | awk -v n="$1" '$1 == n { found = 1 } END { exit !found }'; }
 has_feature() { printf '%s\n' "$members" | awk -v n="$1" -v f="$2" '$1 == n { for (i = 2; i <= NF; i++) if ($i == f) found = 1 } END { exit !found }'; }
+dir_of() { printf '%s\n' "$member_dirs" | awk -F'\t' -v n="$1" '$1 == n { print $2; exit }'; }
 
-# Parse and validate the policy: one rule per line as "crate pattern set" (set "*" = every set).
+# Parse and validate the policy:
+#   dep rules: "crate verb pattern set" (set "*" = every set)
+#   src rules: "crate token"
 [[ -f "$POLICY" && -r "$POLICY" ]] || fail "policy file $POLICY is missing or unreadable"
 rules=""
+src_rules=""
+list_lines=""
 lineno=0
 while IFS= read -r line || [[ -n "$line" ]]; do
   lineno=$((lineno + 1))
@@ -86,28 +94,41 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   where="$POLICY:$lineno"
   [[ "$line" != *"#"* ]] || fail "$where: a comment must be on its own line, not after a rule: $line"
   read -ra f <<<"$line"
-  [[ ${#f[@]} -eq 3 || ${#f[@]} -eq 4 ]] || fail "$where: expected 'crate deny|allow package-pattern [feature-set]', got ${#f[@]} fields: $line"
-  [[ "${f[1]}" == deny || "${f[1]}" == allow ]] || fail "$where: unknown verb '${f[1]}' (only 'deny' or 'allow'): $line"
+  [[ ${#f[@]} -eq 3 || ${#f[@]} -eq 4 ]] || fail "$where: expected 'crate deny|allow|deny-src pattern [feature-set]', got ${#f[@]} fields: $line"
+  [[ "${f[1]}" == deny || "${f[1]}" == allow || "${f[1]}" == deny-src ]] || fail "$where: unknown verb '${f[1]}' (only 'deny', 'allow' or 'deny-src'): $line"
   is_member "${f[0]}" || fail "$where: '${f[0]}' is not a workspace member: $line"
+  if [[ "${f[1]}" == deny-src ]]; then
+    [[ ${#f[@]} -eq 3 ]] || fail "$where: 'deny-src' takes no feature set: $line"
+    src_rules+="${f[0]} ${f[2]}"$'\n'
+    list_lines+="${f[0]} deny-src ${f[2]} (source)"$'\n'
+    continue
+  fi
   set_name="${f[3]:-*}"
   if [[ "$set_name" != "*" ]]; then
     [[ " $SETS " == *" $set_name "* ]] || fail "$where: unknown feature set '$set_name' (one of: $SETS): $line"
     [[ "$set_name" != onnx ]] || has_feature "${f[0]}" onnx || fail "$where: '${f[0]}' has no feature onnx, the rule would never be checked: $line"
   fi
   rules+="${f[0]} ${f[1]} ${f[2]} $set_name"$'\n'
+  if [[ "$set_name" == "*" ]]; then
+    list_lines+="${f[0]} ${f[1]} ${f[2]} (every feature set)"$'\n'
+  else
+    list_lines+="${f[0]} ${f[1]} ${f[2]} $set_name"$'\n'
+  fi
 done <"$POLICY"
-[[ -n "$rules" ]] || fail "policy file $POLICY has no rules"
+[[ -n "$rules$src_rules" ]] || fail "policy file $POLICY has no rules"
 
 if [[ "$mode" == list ]]; then
-  printf '%s' "$rules" | awk '{ print $1, $2, $3, ($4 == "*" ? "(every feature set)" : $4) }'
+  printf '%s' "$list_lines"
   exit 0
 fi
 
+all_crates=$(printf '%s%s' "$rules" "$src_rules" | awk '{print $1}' | sort -u)
 crates=$(printf '%s' "$rules" | awk '{print $1}' | sort -u)
+src_crates=$(printf '%s' "$src_rules" | awk '{print $1}' | sort -u)
 if [[ -n "$only" ]]; then
   IFS=, read -ra wanted <<<"${only:1:-1}"
   for w in "${wanted[@]}"; do
-    printf '%s\n' "$crates" | grep -qxF -- "$w" || { echo "--only: no rules for crate '$w' in $POLICY" >&2; exit 2; }
+    printf '%s\n' "$all_crates" | grep -qxF -- "$w" || { echo "--only: no rules for crate '$w' in $POLICY" >&2; exit 2; }
   done
 fi
 
@@ -194,4 +215,180 @@ for crate in $crates; do
     report "$crate" workspace "$hit" cargo tree --offline --locked -e "$edges" --workspace --all-features -i "$name@$version"
   fi
 done
+
+check_src_rules() {
+  local crate=$1 crate_dir=$2 patterns=$3
+  python3 - "$crate" "$crate_dir" "$PWD" "$patterns" <<'PY'
+import os, pathlib, re, sys
+
+crate, crate_dir, repo_root, raw_patterns = sys.argv[1:5]
+patterns = [p for p in raw_patterns.splitlines() if p]
+src_dir = pathlib.Path(crate_dir) / "src"
+if not src_dir.is_dir():
+    print(f"FAILED: {crate} has no src/ directory at {src_dir}", file=sys.stderr)
+    sys.exit(1)
+
+def module_end(src: str, open_at: int) -> int:
+    """Index just after the `}` that closes the `{` at `open_at` (comments are already gone). Braces inside string, raw
+    string and char literals do not count. -1 if the braces never balance."""
+    n = len(src)
+    depth = 0
+    i = open_at
+    while i < n:
+        ch = src[i]
+        if ch == "'" and (
+            (i + 2 < n and src[i + 2] == "'" and src[i + 1] != "\\")
+            or (i + 3 < n and src[i + 1] == "\\" and src[i + 3] == "'")
+        ):
+            i += 4 if src[i + 1] == "\\" else 3
+            continue
+        if ch == "r" and i + 1 < n and src[i + 1] in ('"', "#") and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")):
+            j = i + 1
+            while j < n and src[j] == "#":
+                j += 1
+            if j < n and src[j] == '"':
+                end_tok = '"' + "#" * (j - i - 1)
+                end_pos = src.find(end_tok, j + 1)
+                i = n if end_pos == -1 else end_pos + len(end_tok)
+                continue
+        if ch == '"':
+            i += 1
+            while i < n and src[i] != '"':
+                i += 2 if src[i] == "\\" else 1
+            i += 1
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return -1
+
+def cut_test_module(src: str) -> str:
+    """Drops `#[cfg(test)] mod tests { ... }` (the module only, with its braces matched, so code after it is still scanned;
+    review of block 10b-1, N2). The line count stays. `src` has no comments."""
+    needle = "#[cfg(test)]"
+    idx = 0
+    while True:
+        pos = src.find(needle, idx)
+        if pos == -1:
+            return src
+        rest_at = pos + len(needle)
+        rest = src[rest_at:].lstrip()
+        while rest.startswith("#["):
+            nl = rest.find("\n")
+            rest = "" if nl == -1 else rest[nl + 1:].lstrip()
+        if rest.startswith("mod tests") and rest[len("mod tests"):].lstrip().startswith(";"):
+            # a module in a file of its own (`#[cfg(test)] mod tests;`): nothing to cut here, the file is skipped below
+            idx = rest_at
+            continue
+        if rest.startswith("mod tests"):
+            brace = src.find("{", len(src) - len(rest))
+            end = module_end(src, brace) if brace != -1 else -1
+            if end == -1:
+                print("FAILED: the braces of a test module do not balance; the source rules cannot tell where it ends", file=sys.stderr)
+                sys.exit(1)
+            return src[:pos] + "\n" * src.count("\n", pos, end) + cut_test_module(src[end:])
+        idx = rest_at
+
+def strip_comments_keep_lines(src: str) -> str:
+    out = []
+    n = len(src)
+    i = 0
+    while i < n:
+        ch = src[i]
+        if ch == "/" and i + 1 < n and src[i + 1] == "/":
+            i += 2
+            while i < n and src[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and src[i + 1] == "*":
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif src[i] == "*" and i + 1 < n and src[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    if src[i] == "\n":
+                        out.append("\n")
+                    i += 1
+            continue
+        if ch == "'" and (
+            (i + 2 < n and src[i + 2] == "'" and src[i + 1] != "\\")
+            or (i + 3 < n and src[i + 1] == "\\" and src[i + 3] == "'")
+        ):
+            step = 4 if src[i + 1] == "\\" else 3
+            out.append(src[i:i + step])
+            i += step
+            continue
+        if ch == "r" and i + 1 < n and src[i + 1] in ('"', "#") and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")):
+            j = i + 1
+            while j < n and src[j] == "#":
+                j += 1
+            if j < n and src[j] == '"':
+                end_tok = '"' + "#" * (j - i - 1)
+                end_pos = src.find(end_tok, j + 1)
+                end_i = n if end_pos == -1 else end_pos + len(end_tok)
+                out.append(src[i:end_i])
+                i = end_i
+                continue
+        if ch == '"':
+            start = i
+            i += 1
+            while i < n and src[i] != '"':
+                i += 2 if src[i] == "\\" else 1
+            if i < n:
+                i += 1
+            out.append(src[start:i])
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+def declares_test_file(path: pathlib.Path) -> bool:
+    """True for `tests.rs` whose parent module declares it as `#[cfg(test)] mod tests;` (a test module in a file of its own,
+    like the braced one cut above): `src/a/tests.rs` is declared in `src/a.rs` or `src/a/mod.rs`, `src/tests.rs` in
+    `src/lib.rs` or `src/main.rs`."""
+    if path.name != "tests.rs":
+        return False
+    parent = path.parent
+    candidates = [parent.with_suffix(".rs"), parent / "mod.rs"] if parent != src_dir else [src_dir / "lib.rs", src_dir / "main.rs"]
+    for c in candidates:
+        if c.is_file():
+            text = strip_comments_keep_lines(c.read_text(encoding="utf-8"))
+            if re.search(r"#\[cfg\(test\)\]\s*(?:#\[[^\n]*\]\s*)*mod\s+tests\s*;", text):
+                return True
+    return False
+
+rs_files = sorted(f for f in src_dir.rglob("*.rs") if not declares_test_file(f))
+if not rs_files:
+    print(f"FAILED: {crate} has no .rs files under {src_dir}", file=sys.stderr)
+    sys.exit(1)
+
+for path in rs_files:
+    raw = path.read_text(encoding="utf-8")
+    code = cut_test_module(strip_comments_keep_lines(raw))
+    for pat in patterns:
+        pos = code.find(pat)
+        if pos != -1:
+            lineno = code.count("\n", 0, pos) + 1
+            rel = os.path.relpath(path, repo_root)
+            print(f"FAILED: {crate} source {rel}:{lineno} uses {pat} (rule: {crate} deny-src {pat})", file=sys.stderr)
+            sys.exit(1)
+PY
+}
+
+for crate in $src_crates; do
+  [[ -z "$only" || "$only" == *",$crate,"* ]] || continue
+  crate_dir=$(dir_of "$crate")
+  patterns=$(printf '%s' "$src_rules" | awk -v c="$crate" '$1 == c { print $2 }')
+  check_src_rules "$crate" "$crate_dir" "$patterns"
+done
+
 echo "deps: ok ($((SECONDS - start)) s)"

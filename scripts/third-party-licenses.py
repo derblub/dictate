@@ -117,7 +117,7 @@ your option) any later version, with an additional permission for NVIDIA CUDA
 (see LICENSE and the header of each source file).
 
 This file lists the third-party components that are compiled or embedded into
-the binaries dictate, dictate-ui and dictate-settings when they are built from
+the programs of dictate (scripts/install.sh lists them) when they are built from
 this repository for x86_64 Linux with the default Cargo features or with the
 optional Cargo feature onnx (the ONNX Runtime engine, used by the CPU variant),
 and reproduces the license texts and copyright notices those licenses require.

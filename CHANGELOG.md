@@ -5,8 +5,165 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Settings › Model now lets you opt into automatic Parakeet fp32 downloads (2.3 GiB). The default is off,
+  including for existing installations. You can still download fp32 manually and use installed models.
+- The command palette finds Settings › Tools by its name and by Text actions, Command palette and Diagnosis.
+- AUR packages for the tools: `dictate-text`, `dictate-actions`, `dictate-palette` and `dictate-diagnose`, built together by the
+  recipe `dictate-tools`, without CUDA, for use with `dictate` or `dictate-cpu`. **After an update from 0.4.0 with the AUR package, install
+  the ones you use** and enable their sockets; `dictate` and `dictate-cpu` contain dictation only. The update prints the commands. Until
+  then dictated text is typed without AI, with a notice. Nothing changes for an installation from source. Each tool has an entry for its
+  settings in the application menu.
+- Development tool for recording the speech test sentences on a phone: a small Android app under
+  `android/testrecorder/` and its receiver `tests/speech/recorder_server.py`, reached through `tailscale serve`
+  (see `android/testrecorder/README.md`). Not part of the installed programs.
+- `dictate-text settings`: a window for the AI settings that all tools share. It saves them to `ai.toml` next to `config.toml`,
+  which stays unchanged, and only when you save there; until then everything works as before. A change made by hand while
+  the window is open is taken over, and if both sides changed the same setting, the window asks. The new program
+  `dictate-text-settings` belongs to it; for the floating window, copy `niri/dictate-binds.kdl` again.
+- `dictate-actions settings`: the settings of the text actions in a window of their own, with the program
+  `dictate-actions-settings`. It saves to `actions.toml` in the same way. In `dictate-settings` the page Tools takes the place of
+  the page Actions: it opens that window and keeps the list of the terminals, which dictation needs too.
+  If `actions.toml` is deleted later, the text actions stop with a message until you save there again; they never go back to older
+  settings on their own. An API key that stands in the place of a model or in the address in `config.toml` is not taken over.
+- `dictate-palette settings`: the settings of the command palette in a window of their own, with the program
+  `dictate-palette-settings`. It saves to `palette.toml` in the same way, and the page Tools opens it in place of the page Palette.
+- `dictate-diagnose settings`: the same for the diagnosis, with the program `dictate-diagnose-settings` and the file
+  `diagnose.toml`.
+- `dictate config migrate`: splits `config.toml` into one file for each program and the shared `ai.toml`, if you want that. It shows the new files
+  first, `--apply` writes them and `--rollback` takes them back; Settings › General has a button for the same. Nothing is split without you, and
+  `config.toml` is never changed. An API key that stands in the wrong place is not taken over. Restart dictation after the update
+  before you split.
+
+### Fixed
+
+- Local dictation remains available when `ai.toml` cannot be read or contains invalid settings. Repair the file and reload to resume rewriting.
+- "Clear history" and "Delete" tell when they fail, and the list stays. Dictation confirms the deletion only when the file is really gone, and
+  says so if `history.jsonl` is a symbolic link. Neither the link nor the file behind it is touched then, also not by "Delete" and when old entries
+  are trimmed: that put a regular file in place of the link, and the texts behind it stayed unnoticed. A history that cannot be read is an error and no longer an empty list.
+- The settings windows of the tools no longer ask the provider for its models when they open or save, only when you open the list or press
+  Refresh. A provider that is not on this machine is asked only while something uses AI (dictation, text actions or diagnosis; the palette in its
+  own window).
+- The panel of the text actions names `dictate-actions.socket` when it cannot reach its program, no longer dictation, and does not claim after an
+  interrupted answer that the selection is still there. The command palette names `dictate-palette` and how to enable it.
+- Errors that were dropped silently are shown or logged: the settings do not open from the text actions, a replacement fails, a link on the
+  page About does not open, the lists of microphones and models do not load, dictation cannot take a connection or follow the default microphone.
+- The text actions keep the text of Replace until it is in the window. If it is refused, stopped or the window does not get the focus back, or if the
+  overlay crashes, restarts or stops answering, the panel shows the text with the reason, for Copy; before, the text was lost. It says so if the text may
+  already be in the window, and never inserts it twice. Copy then works without the overlay. While a Replace runs, the shortcuts of the panels are
+  refused with a notice. A panel that a crashed overlay left behind closes when the session locks and when a shortcut opens another panel.
+- "Test" in the settings windows of the tools sends nothing while every use of AI is off: dictation, the text actions and the diagnosis (and the
+  palette in its own window). One of them is enough for the test. The page says what holds, and `dictate-text` and dictation refuse the test of an
+  older window themselves.
+- A long message at the bottom of `dictate-settings` is shown in full. Before, it was cut off, often before the part that says what to do. Messages above
+  and below the page, also in the settings windows of the tools, take at most a quarter of the window and scroll by themselves.
+- The diagnosis is called "Diagnosis" everywhere. Its panel, its settings window and the palette called it "Diagnose" in some places.
+- Every program that holds texts or keys switches core dumps off, also when it is started by hand and not by its unit.
+- Settings › Model says that Silero VAD is needed next to every speech model, not only Whisper. The palette calls the pages "AI" and "Voice commands" as
+  the settings window does.
+- Text buttons of the settings window show the keyboard focus.
+- In a low settings window every page can be reached: the list of the pages scrolls. The page follows the Tab key, so what has the
+  focus is always in view, and in the smallest window no button "Remove" is cut off at the edge.
+- When settings are refused, the window opens the page of the field and scrolls to it. Empty entries under Terms, Replacements and
+  Blocklist are marked now; before, only the line at the bottom told of them.
+- A message about refused settings calls the setting as the window does, such as "Terminal classes, entry 8: must not be empty", and no
+  longer by the key of the file (`actions.terminal_classes[7]`).
+- The settings windows no longer change a valid number on their own. Some fields of `dictate-settings` took less than dictation: a pause of
+  8000 ms in the file became 5000 ms as soon as the page was open, and the next Apply saved it. Every number field now takes exactly
+  what dictation and the tools take. "Longest phrase", which also offered values that were then refused, starts at 2000 ms.
+- The note on a model that does not fit the AI server is a whole sentence.
+- A settings window that opens while the settings cannot be read (a mistake in the file, a missing file) says so and lets nothing be changed. Before,
+  it showed the defaults, and adding a term after the file was corrected replaced the whole list in it, just as with the blocklist and the profiles.
+- A replacement without a search text is refused with its place in the list. Before, the settings window dropped it silently.
+- When the bar with Apply grows, the page stays where you have scrolled to.
+- A change that you make in the file by hand is not lost when the settings window saves next, with or without a running dictation: terms, blocklist
+  entries, terminals and project folders from both sides stay. If both changed the same setting (or another list, such as the profiles) in different
+  ways, nothing is saved and the message names it. This also holds for a window that has been open since before the change, and Revert shows what the
+  file holds.
+- A `config.toml` with an AI server that needs a model, and without one, no longer stops the saving of every other setting.
+- The command palette says "No answer from niri in time" when niri is too busy to answer. Before, it said that niri refused the command.
+- A `dictate.toml` that dictation has written and that is gone later never brings the old values of `config.toml` back, for example a history
+  that you have switched off since. Dictation does not start then, and the text actions stop; the message names the file and the two ways out.
+- A line break no longer lands behind the line that follows it. Text through the field's input method and keys of the virtual
+  keyboard have no common order, so a busy program could swap them, however quickly niri answered. A text with line breaks
+  now takes one way as a whole. Fields with an input method get it in one piece, line breaks included, so the clipboard stays
+  untouched and no Enter key is sent. The one exception is Firefox (and browsers built on it, also as Flatpaks): some editors on web pages lose
+  the line breaks there, so such a text is pasted, or typed with `typing.output = "type"`. Text that follows backspaces or
+  typed text within five seconds in the same window is typed as well, so that it cannot overtake them. If niri stops answering
+  during an output, it stops at the next check of the focus with a notice that says so.
+- Pasting no longer inserts what was in the clipboard before in place of the dictated text. If a window was busy while a clipboard history read along (such as
+  cliphist with `wl-paste --watch`), or hung for more than five seconds, the old content was back too early: the window
+  inserted that instead of the dictated text. Now the old content comes back only after the text has been fetched, a few
+  seconds later if something else reads the clipboard. If no window fetches the text, it stays in the clipboard until it is
+  pasted, and the notice says so. Two rare cases remain, both with a busy window: a history that reads for the first time
+  only after 0.3 seconds, or one that reads again while the window hangs for more than five seconds.
+- A program under XWayland that hung during a paste could read the late `Ctrl+V` as another shortcut, because it uses the
+  keyboard map of the next typed text. No typed text puts another character on the key of `V` any more.
+- Typed text arrives correctly in programs under XWayland (such as xterm) that are slower than the typing. They read a key
+  with the keyboard map that is current when they get to it, and every text brought its own map, longer ones several: a letter
+  of 480 characters was often wrong. Now all ordinary text shares one map, with two characters per key as on a real keyboard.
+- An API key pasted in the wrong place of the configuration is no longer repeated in a message. A broken `config.toml` made the
+  answer to a reload and the journal show the whole line, a wrong value was quoted, and so was the content of
+  `ai.api_key_file` when it was the key instead of the path of its file. The messages now name the field or the number of the
+  line, and a model, preset or mode that does not fit is no longer repeated. The log no longer names the AI model, an own
+  mode or a project folder either: a key pasted in the field of the model stood there with every text action and every
+  question to the palette. The settings window shows the error text of an AI server without the key and the model that were
+  sent to it.
+- A mistyped setting is easier to find: the message names its section, its line and the setting that was probably meant.
+  `dictate-text`, `dictate-actions`, `dictate-palette` and `dictate-diagnose` now name the line and the field in
+  `config.toml` as dictation does.
+- The settings window no longer loses settings when `dictate` is not running. A mistake in the configuration file made it
+  replace everything with the defaults and report success; now it saves nothing and names the mistake. If the file was
+  deleted while the window was open, it writes all settings it shows and not only the last change.
+- A change of the configuration file by hand that the daemon has reloaded is no longer undone by a settings window that
+  was open before. AI can always be switched off there, also while a chosen model does not fit the provider.
+- Saving in the settings window while `dictate` runs no longer overwrites a `config.toml` that was changed by hand and not
+  reloaded: the change stays and takes effect, and a file with a mistake is left alone with a message that names it.
+- An API key typed or pasted into the field "API key file" of a settings window is shown as dots, is not saved and leaves the field
+  when you click Apply. Cut, copy and undo give it to neither the clipboard nor the selection for the middle mouse button.
+  This also holds for a key pasted behind the path that stands there, if it begins like the keys of a known provider.
+- The secret filter of the text actions and the settings windows know the new keys of Google, which begin with `AQ.`.
+- A key in the place of an AI model is refused with a message and no longer sent to the server. If you have saved one there, make a
+  new key.
+- **AI address with `?` or `#`:** such an address is refused, because it can carry a key. Up to 0.4.0 one that ended with `#`
+  worked if it was complete (`http://host/v1/chat/completions#`), and one with `?` worked with some servers. After the update every AI request
+  to it fails with a message, and dictated text comes without AI. What to do: open `dictate-text settings` and enter the address
+  up to the version (`http://host/v1`; dictate appends the rest), and put a key that stood in the address into the API key file. A server that
+  takes the key only in the address cannot be used any more. Until then you can still change every other setting outside of the AI settings.
+- The error text of an AI server in the settings window hides the key and the model also when the server quotes them encoded,
+  wrapped into lines or cut off, and pieces out of the middle or from the end of the key as well. A message about a wrong value
+  no longer repeats a word of the vocabulary, only its line.
+- A deleted `config.toml` no longer puts the defaults into a running `dictate` with the next reload.
+- "Apply" can be read while there is nothing to save, in both themes, and a crash of a settings window leaves no core dump.
+- The package `dictate-cpu` builds again: the features `gui` and `ui` no longer exist, the recipe asked for them.
+- While `dictate.service` crashes in a loop, the Linux diagnosis keeps running (`RestartMode=direct`, systemd 254 or newer;
+  copy `systemd/dictate.service` again). Stopping or restarting dictation by hand still ends it and deletes its report.
+- If a program of the text actions, the palette or the diagnosis is missing next to `dictate-ui`, the notice names it and
+  says how to install it, also for the windows (`dictate-diagnose-panel` and the others). One case stays silent: niri starts
+  `dictate-diagnose` for `Mod+Shift+I` itself and reports no error if it is missing.
+- The AUR packages now also contain `dictate-text`, the units of the four tools (`dictate-text`, `dictate-actions`,
+  `dictate-palette`, `dictate-diagnose`) and, after its move to a package of its own, `dictate-hotkey` again; the notes of the
+  package name the sockets to enable.
+- While the command palette's window opens, the hold-to-talk and toggle shortcuts now always send a plain `stop`
+  behind an earlier start (no three-second window), so a start that still waits at the daemon is taken back. A
+  revocation of the palette session during the connect to niri sends no action, and the general socket client checks
+  its cancel before every attempt and bounds each write by the deadline. A dictation refused in the transition of a
+  screenshot says that a dictate panel has the focus and can be pasted with paste-last.
+
 ### Changed
 
+- Parakeet automatically uses the fp32 encoder with the int8 decoder when RAM and detected cgroup memory limits
+  allow at least 16 GiB. Existing catalog installations use int8 during verification or download in the background
+  (2.3 GiB) and switch on restart. Settings shows the active encoder, download progress and updated disk usage.
+  Failed loads or warm-up runs fall back to int8. A restart guard and a 15-minute download retry delay prevent
+  repeated attempts after failures. Model downloads require HTTPS.
+- The download of the fp32 encoder left the dictation service and runs in a program of its own, `dictate-model-download`, with a
+  unit that `dictate.service` starts. If the network is not up yet at login or the disk has too little room, the unit tries again
+  every 16 minutes. The service has no network code any more, in no build. From source, install it with
+  `scripts/install.sh` and copy `systemd/dictate.service` and `systemd/dictate-model-download.service`; without them dictation
+  keeps int8 and says so in the log and under **Settings › Model**, with the command that fetches fp32. The AUR packages
+  contain both.
 - AI rewriting of dictated text runs in a program of its own, `dictate-text`, started by its socket unit; the daemon
   sends it the final text over a private socket and types the answer. Install it with `scripts/install.sh` and copy its
   units as the README says (`systemd/dictate-text.socket` and `systemd/dictate-text.service` to
@@ -15,6 +172,78 @@ All notable changes to this project are documented here. The format follows
   the notice names this step. `dictate-text` reads the same `[ai]` section and key file as before. A daemon started with
   `--config FILE` rewrites only through an instance of its own: `dictate-text serve --config FILE --socket PATH`, and
   `DICTATE_TEXT_SOCKET=PATH` for the daemon.
+
+- Text actions on the selection and the palette's `?question` run in a program of their own, `dictate-actions`, started
+  by its socket unit; the daemon forwards the panel's requests to it over a private socket and passes its answers on
+  unchanged. Install it with `scripts/install.sh` and copy its units as the README says (`systemd/dictate-actions.socket`
+  and `systemd/dictate-actions.service` to `~/.config/systemd/user/`), then run `systemctl --user daemon-reload` and
+  `systemctl --user enable --now dictate-actions.socket`. Without it, the panel says that the program is missing and
+  names this step. It reads `[actions]`, `[palette]` and `[ai]` from the same file and the same key file as before. A
+  daemon started with `--config FILE` reaches it only through an instance of its own:
+  `dictate-actions serve --config FILE --socket PATH`, and `DICTATE_ACTIONS_SOCKET=PATH` for the daemon.
+
+- The command palette's backend (what you type resolved against windows, programs and projects, the AI question, and the
+  counts of frequent picks) runs in a program of its own, `dictate-palette`, started by its socket unit; the daemon
+  forwards the overlay's requests to it over a private socket and passes its answers on unchanged. After an update, until
+  the program is installed the palette answers with a notice that it moved. Install it with `scripts/install.sh` and
+  copy its units as the README says (`systemd/dictate-palette.socket` and `systemd/dictate-palette.service` to
+  `~/.config/systemd/user/`), then run `systemctl --user daemon-reload` and
+  `systemctl --user enable --now dictate-palette.socket`; restart `dictate.service` once after the update, so that the
+  daemon moves the counts. The AUR has a package for it.
+  The counts of frequent picks move from `~/.local/state/dictate/frecency.json` to
+  `~/.local/state/dictate-palette/frecency.json`: the daemon moves them once when it starts and empties the old file. If
+  the new file exists already (the palette wrote counts before the daemon moved the old ones), the new file wins and
+  the old counts are dropped, nothing is merged. `dictate-palette` reads the same `[palette]` and `[ai]` sections and key
+  file as before. A daemon started with `--config FILE` reaches it only through an instance of its own:
+  `dictate-palette serve --config FILE --socket PATH`, and `DICTATE_PALETTE_SOCKET=PATH` for the daemon.
+
+- The overlay can now serve the command palette's own window as a separate program (a panel session of kind `palette` on
+  its control socket `ui.sock`, with a ticket for the launch, the focus check of the window, the voice events of the
+  palette's recording, notices and the handoff to the text actions or the diagnosis). Nothing is switched yet: the
+  shortcut still opens the built-in palette, and the separate window comes with the next block. The palette program also
+  reads its counts again before it writes one, so counts that the daemon moved meanwhile are kept, and it removes
+  leftover temporary files of its history (older than a minute) when it starts and when the history is cleared. **After
+  updating, restart `dictate.service` once before the first use of the new palette** (`systemctl --user restart
+  dictate.service`): the palette can now be used without the daemon, and only the daemon moves the counts from
+  `~/.local/state/dictate/frecency.json`.
+
+- The command palette's window is a program of its own, `dictate-palette-panel`: `Mod+Alt+Space` now runs
+  `dictate-palette open`, which asks the overlay, and the overlay starts the window (with a ticket, as for the text actions)
+  and only serves its session on `ui.sock`; the window asks `dictate-palette` directly and runs what you choose. The built-in
+  window and the short commands are gone from `dictate-ui`. The new binary is installed by `scripts/install.sh` and the AUR
+  package `dictate-palette`; `niri/dictate-binds.kdl` has the new key (copy the file again, `dictate-ui palette`
+  still works for the transition release). Details: the voice of the hold-to-talk shortcut reaches the palette only once its
+  window is verified, a cleared history stays cleared when the daemon moves an old one, and a relative
+  `DICTATE_PALETTE_SOCKET` is refused. A command that waits when the window is refused or the session ends does not run;
+  hiding the window for a command frees the dictation and the text output at once (the shortcut then opens the next
+  window); a shortcut that stops a running recording is never refused while the palette opens; the last 50 inputs of the window are still recalled with `↑` across openings (the overlay keeps them in memory only and hands them to the next window); `DICTATE_PALETTE_SOCKET` must be set for the overlay as
+  well as for the daemon when you run an instance of your own.
+
+- The Linux diagnosis (probes, report, the AI answer) runs in a program of its own, `dictate-diagnose`, started by its
+  socket unit; the daemon forwards the panel's requests to it over a private socket and passes its answers on unchanged, and
+  no longer runs a probe or reads the API key for it. After an update, until the program is installed the diagnosis answers
+  with a notice that it moved, and the hint after an unclean shutdown stays silent. Install it with `scripts/install.sh` and
+  copy its units as the README says (`systemd/dictate-diagnose.socket` and `systemd/dictate-diagnose.service` to
+  `~/.config/systemd/user/`), then run `systemctl --user daemon-reload` and
+  `systemctl --user enable --now dictate-diagnose.socket`. The AUR has a package for it. It
+  remembers the last boot checked for the hint in `~/.local/state/dictate-diagnose/diagnose.json`; the old
+  `~/.local/state/dictate/diagnose.json` is not read any more and can be deleted, so the hint can appear once more after the
+  update. A daemon started with `--config FILE` reaches it only through an instance of its own:
+  `dictate-diagnose serve --config FILE --socket PATH`, and `DICTATE_DIAGNOSE_SOCKET=PATH` for the daemon.
+
+- The window of the Linux diagnosis is a program of its own, `dictate-diagnose-panel`: `Mod+Shift+I` now runs
+  `dictate-diagnose open`, which asks the overlay, and the overlay starts the window (with a ticket, as for the text actions and
+  the palette). The window and the hint after an unclean shutdown ask `dictate-diagnose` directly, so the diagnosis no longer
+  needs a running daemon. The new binary is installed by `scripts/install.sh` and the AUR package `dictate-diagnose`;
+  `niri/dictate-binds.kdl` has the new key (copy the file again, `dictate-ui diagnose` still works for the transition release).
+  If you run an instance of your own, `DICTATE_DIAGNOSE_SOCKET` must now be set for the overlay as well.
+- A diagnosis report leaves the memory for certain: the window and the overlay repeat the deletion until `dictate-diagnose`
+  confirms it (before, a daemon that was down when the screen locked left the report for the rest of its 30 minutes), the
+  program accepts it even when it is busy or reads another configuration file, stopping or restarting `dictate.service` ends
+  the program (`PartOf=`; copy `systemd/dictate-diagnose.service` again), and the 30 minutes include time in suspend.
+- `dictate` and `dictate-diagnose` write no core dumps any more, as units (`LimitCORE=0`, copy `systemd/dictate.service`
+  again) and when started by hand.
+- The daemon no longer contains the client of the AI providers, and without the feature `onnx` no network code at all.
 
 - Building from source: `dictate-ui`, `dictate-hotkey` and `dictate-settings` are packages of their own in the workspace
   (under `crates/`), and the Cargo features `gui` and `ui` are gone. `cargo build --release` still builds all four
@@ -26,6 +255,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Restored Parakeet downloads after the original upstream revision became unavailable. The base file checksums are unchanged.
 - Dictated text no longer reaches a log, with or without `DICTATE_DEBUG`. Before, the debug log of the daemon, the
   speech streamer and the AI correction contained partial results, the final text, the raw speech and the AI input and
   output of window dictations. `DICTATE_DEBUG` now adds only timings, character and word counts and engine details; the
@@ -36,6 +266,15 @@ All notable changes to this project are documented here. The format follows
   the HTTP code and a fixed hint instead of the server's own message (a server can repeat the text it rejected; Settings
   › AI › Test still shows the full message). No setting changes, nothing to do after the update, except that journals
   written by earlier versions with `DICTATE_DEBUG` set can still contain dictated text.
+
+### Security
+
+- The service of the daemon (`dictate.service`) has no network any more, it can write only its own folders and the one of the models,
+  and system services and input devices that dictate does not use are closed in all units but the one of the diagnosis. Copy the unit again if you
+  installed from source. Two setups need a drop-in now: a PulseAudio server on another machine (`PULSE_SERVER=tcp:…`), and saving through a `config.toml` that is
+  a link into another folder ([docs/systemd-hardening.md](docs/systemd-hardening.md), "If your setup needs more").
+- All units but the one of the diagnosis see in `/run` only what they need. An API key file below `/run`, for example in `/run/secrets`, needs a drop-in (same page); one
+  on a drive below `/run/media` works as before. Copy the units again if you installed from source.
 
 ## [0.4.0] - 2026-12-13
 

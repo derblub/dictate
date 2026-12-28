@@ -33,14 +33,14 @@
 mod daemon_common;
 mod mock_http;
 
-use dictate::config::{AiCfg, DiagnoseCfg, PingTargetEntry, INPUT_GUARD};
-use dictate::diagnose::ai::{answer_schema, ask_diagnosis, DiagAiError, DiagRequest, Outcome, SectionLines, MAX_TOKENS, SCHEMA_NAME, TOOL_NAME};
-use dictate::diagnose::catalog_text;
-use dictate::diagnose::Profile;
-use dictate::pipeline::ai::{AiError, CancelFlag};
+use dictate::config::{AiCfg, INPUT_GUARD};
+use dictate_ai::{AiError, CancelFlag};
+use dictate_diagnose::ai::{answer_schema, ask_diagnosis, DiagAiError, DiagRequest, Outcome, SectionLines, MAX_TOKENS, SCHEMA_NAME, TOOL_NAME};
+use dictate_diagnose::catalog_text;
+use dictate_diagnose::config::{DiagnoseCfg, PingTargetEntry};
+use dictate_diagnose::Profile;
 use mock_http::*;
 use serde_json::{json, Value};
-use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -55,10 +55,7 @@ enum Kind {
 const KINDS: [Kind; 3] = [Kind::Anthropic, Kind::OpenAi, Kind::Ollama];
 
 fn key_file() -> String {
-    let p = daemon_common::temp_dir().join("key");
-    std::fs::write(&p, "sk-secret-123\n").unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
-    p.display().to_string()
+    daemon_common::key_file(0o600)
 }
 
 fn ai_cfg(kind: Kind, url: &str) -> AiCfg {

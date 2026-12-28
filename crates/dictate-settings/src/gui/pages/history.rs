@@ -24,6 +24,7 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
+use crate::config::limits;
 use crate::gui::theme::*;
 use crate::gui::{layout_log, net::Tag, widgets::*, App};
 use egui::Ui;
@@ -47,16 +48,17 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             Some("Older entries are deleted automatically. 0 keeps entries until the limit below pushes them out."),
             e_days.as_deref(),
             |ui, e| {
-                let r = number(ui, &mut app.edited.history.retention_days, 0, 3650, " days", e);
+                let r = number(ui, &mut app.edited.history.retention_days, limits::HISTORY_RETENTION_DAYS, " days", e);
                 layout_log::note(ui, || "history.retention_days".into(), &r);
             },
         );
         field(ui, "Entries to keep", None, e_max.as_deref(), |ui, e| {
-            number(ui, &mut app.edited.history.max_entries, 1, 100000, "", e);
+            number(ui, &mut app.edited.history.max_entries, limits::HISTORY_MAX_ENTRIES, "", e);
         });
     });
     if !app.edited.features.history {
         if app.online {
+            history_error(app, ui);
             history_clear_row(app, ui);
         }
         return;
@@ -98,7 +100,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.add_space(8.0);
         history_clear_row(app, ui);
         ui.add_space(8.0);
-        if app.history.is_empty() {
+        history_error(app, ui);
+        if app.history.is_empty() && app.history_error.is_none() {
             ui.label(secondary(if app.history_query.trim().is_empty() { "Nothing here yet." } else { "No matches." }));
         }
         let mut copy = None;
@@ -137,6 +140,14 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             app.net.request(Tag::HistoryDelete, json!({"cmd":"history_delete","id":id}));
         }
     });
+}
+
+fn history_error(app: &App, ui: &mut Ui) {
+    if let Some(m) = &app.history_error {
+        let r = ui.add(egui::Label::new(text(m, Size::Small, egui::FontFamily::Proportional, th().error)).wrap());
+        layout_log::note(ui, || "history.error".into(), &r);
+        ui.add_space(8.0);
+    }
 }
 
 /// „Clear history“ mit Bestätigung und „Reload“

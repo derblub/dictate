@@ -70,6 +70,7 @@
     },
     "idle_unload_s": "number",
     "initial_prompt": "string",
+    "command_prompt": "bool",
     "language": "string",
     "max_gain_db": "number",
     "max_listen_s": "number",
@@ -98,6 +99,7 @@
       "web_search_url": "string"
     },
     "profiles": [],
+    "region": "string",
     "source": "string",
     "step_ms": "number",
     "support_url": "string",

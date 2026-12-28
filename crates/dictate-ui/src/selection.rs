@@ -30,7 +30,7 @@
 //! Für die Textaktionen wird nur PRIMARY gelesen, nie CLIPBOARD (auch nicht als Rückfall): dort liegt oft etwas, das
 //! der User gar nicht markiert hat, etwa ein kopiertes Passwort (CLAUDE.md, Fallen).
 
-use dictate_config::ACTIONS_MAX_CHARS;
+use dictate_protocol::ACTIONS_MAX_CHARS;
 use std::time::Duration;
 
 /// Frist für das Lesen der Markierung

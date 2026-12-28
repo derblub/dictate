@@ -10,8 +10,8 @@ description = "Local live dictation for niri on Wayland (whisper.cpp, CUDA)"
 # `cargo build`, `cargo test` and `cargo clippy` at the root cover every member, as before the split covered every file.
 [workspace]
 resolver = "2"
-members = [".", "crates/dictate-ai", "crates/dictate-ai-config", "crates/dictate-config", "crates/dictate-core", "crates/dictate-egui-kit", "crates/dictate-engines", "crates/dictate-finish", "crates/dictate-gtk-kit", "crates/dictate-guard", "crates/dictate-hotkey", "crates/dictate-models", "crates/dictate-net", "crates/dictate-protocol", "crates/dictate-settings", "crates/dictate-text", "crates/dictate-ui"]
-default-members = [".", "crates/dictate-ai", "crates/dictate-ai-config", "crates/dictate-config", "crates/dictate-core", "crates/dictate-egui-kit", "crates/dictate-engines", "crates/dictate-finish", "crates/dictate-gtk-kit", "crates/dictate-guard", "crates/dictate-hotkey", "crates/dictate-models", "crates/dictate-net", "crates/dictate-protocol", "crates/dictate-settings", "crates/dictate-text", "crates/dictate-ui"]
+members = [".", "crates/dictate-actions", "crates/dictate-actions-panel", "crates/dictate-actions-settings", "crates/dictate-ai", "crates/dictate-ai-config", "crates/dictate-config", "crates/dictate-config-files", "crates/dictate-core", "crates/dictate-diagnose", "crates/dictate-diagnose-panel", "crates/dictate-diagnose-settings", "crates/dictate-egui-kit", "crates/dictate-engines", "crates/dictate-finish", "crates/dictate-gtk-kit", "crates/dictate-gtk-panel", "crates/dictate-guard", "crates/dictate-hotkey", "crates/dictate-models", "crates/dictate-model-download", "crates/dictate-net", "crates/dictate-palette", "crates/dictate-palette-panel", "crates/dictate-palette-settings", "crates/dictate-protocol", "crates/dictate-settings", "crates/dictate-socket", "crates/dictate-text", "crates/dictate-text-settings", "crates/dictate-tool-config", "crates/dictate-tool-window", "crates/dictate-ui"]
+default-members = [".", "crates/dictate-actions", "crates/dictate-actions-panel", "crates/dictate-actions-settings", "crates/dictate-ai", "crates/dictate-ai-config", "crates/dictate-config", "crates/dictate-config-files", "crates/dictate-core", "crates/dictate-diagnose", "crates/dictate-diagnose-panel", "crates/dictate-diagnose-settings", "crates/dictate-egui-kit", "crates/dictate-engines", "crates/dictate-finish", "crates/dictate-gtk-kit", "crates/dictate-gtk-panel", "crates/dictate-guard", "crates/dictate-hotkey", "crates/dictate-models", "crates/dictate-model-download", "crates/dictate-net", "crates/dictate-palette", "crates/dictate-palette-panel", "crates/dictate-palette-settings", "crates/dictate-protocol", "crates/dictate-settings", "crates/dictate-socket", "crates/dictate-text", "crates/dictate-text-settings", "crates/dictate-tool-config", "crates/dictate-tool-window", "crates/dictate-ui"]
 
 [workspace.package]
 version = "0.4.0"
@@ -36,15 +36,16 @@ cuda = ["dictate-engines/cuda", "dictate-models/cuda"]
 onnx = ["dictate-engines/onnx", "dictate-models/onnx"]
 
 [dependencies]
-dictate-ai = { path = "crates/dictate-ai" }
 dictate-config = { path = "crates/dictate-config" }
 dictate-core = { path = "crates/dictate-core" }
 dictate-engines = { path = "crates/dictate-engines" }
 dictate-finish = { path = "crates/dictate-finish" }
 dictate-guard = { path = "crates/dictate-guard" }
 dictate-models = { path = "crates/dictate-models" }
-dictate-net = { path = "crates/dictate-net" }
 dictate-protocol = { path = "crates/dictate-protocol" }
+# the hang-up watch of the tools (`dictate_socket::watch`), shared with `dictate-text` and `dictate-actions` (phase 1, block 9c,
+# review N4 of PR #92); the peer checks come through `dictate_protocol::peer`
+dictate-socket = { path = "crates/dictate-socket" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
@@ -56,18 +57,37 @@ dirs = "7"
 libpulse-binding = "2"
 libpulse-simple-binding = "2"
 signal-hook = "0.4"
-url = "2"
 libc = "0.2"
+rustix = { version = "1.1", features = ["fs"] }
 symphonia = { version = "0.6", default-features = false, features = ["wav", "pcm", "flac", "mp3", "ogg", "vorbis", "isomp4", "aac", "mkv"] }
 rubato = "5"
 
 [dev-dependencies]
+# `tests/config_files.rs`: old file and new files read alike by dictation and every tool (phase 1, block 12)
+dictate-config-files = { path = "crates/dictate-config-files" }
+# The provider client for the tests against the HTTP mock (`tests/*_http.rs`); the service itself links neither it nor
+# `dictate-net` in any feature set (phase 1, blocks 11b and 11c)
+dictate-ai = { path = "crates/dictate-ai" }
 # The tests that need both sides of a wire format or a front-end type read them from the overlay's library (its parts
-# without GTK: `palette::ui_mirror`, `tests/daemon_actions.rs`, `tests/daemon_palette.rs`)
+# without GTK: `tests/palette_ui_mirror.rs`, `tests/daemon_actions.rs`, `tests/daemon_palette.rs`)
 dictate-ui = { path = "crates/dictate-ui" }
+# `tests/palette_ui_mirror.rs` checks that the palette and the overlay resolve a program through the same search path (`programs`)
+dictate-gtk-kit = { path = "crates/dictate-gtk-kit" }
 # The daemon tests run the AI rewriting program in-process (`dictate_text::server::Running`) and talk to it only over its
 # socket, as dictation does; no type of it is used (plan, block 8: neither side links the other's types)
 dictate-text = { path = "crates/dictate-text" }
+# `dictate-actions` (phase 1, block 9) in-process for the tests of the forward and the agreement of its configuration
+# reader; reached only over its socket, as dictation does
+dictate-actions = { path = "crates/dictate-actions" }
+dictate-actions-panel = { path = "crates/dictate-actions-panel" }
+# `tests/palette_ui_mirror.rs`: the executor and the context builder of the palette's panel (block 10c-2) against the program's own types
+dictate-palette-panel = { path = "crates/dictate-palette-panel" }
+# `dictate-palette` (phase 1, block 10b-1): the agreement test of its configuration reader with `dictate-config`; the
+# backend tests run it in-process from block 10b-2 on
+dictate-palette = { path = "crates/dictate-palette" }
+# `dictate-diagnose` (phase 1, block 11a) in-process with probes against fixtures, reached over its socket; and the agreement
+# of its configuration reader with `dictate-config`
+dictate-diagnose = { path = "crates/dictate-diagnose" }
 # writes the section [ai] for that program in the test harness
 toml = "1.2"
 

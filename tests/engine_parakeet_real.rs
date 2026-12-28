@@ -31,6 +31,7 @@
 //! 4 Threads) und die dortige ONNX-Runtime-Version (Arch `onnxruntime` 1.29), sie wandern mit einem Arch-Update.
 #![cfg(feature = "onnx")]
 
+mod test_dir;
 mod test_root;
 
 use dictate::config::Config;
@@ -44,8 +45,16 @@ fn model_dir() -> String {
     std::env::var("DICTATE_PARAKEET_MODEL").unwrap_or_else(|_| test_root::root().join("models/parakeet-tdt-0.6b-v3-onnx").display().to_string())
 }
 
-fn config() -> Config {
-    Config { model: model_dir(), ..Config::default() }
+/// The E3 transcript and memory budgets are for int8 even when the shared test
+/// directory contains both encoders. Expose only the original four files.
+fn int8_fixture() -> (test_dir::TestDir, Config) {
+    let source = std::fs::canonicalize(model_dir()).unwrap();
+    let dir = test_dir::TestDir::new(std::thread::current().name().unwrap());
+    for file in dictate::models::find(dictate::models::PARAKEET_INT8_ID).unwrap().files {
+        std::os::unix::fs::symlink(source.join(file.name), dir.join(file.name)).unwrap();
+    }
+    let cfg = Config { model: dir.display().to_string(), ..Config::default() };
+    (dir, cfg)
 }
 
 fn audio(id: &str) -> Vec<f32> {
@@ -101,7 +110,8 @@ fn vmhwm_mb() -> f64 {
 #[test]
 #[ignore]
 fn transcripts_match_onnx_asr() {
-    let mut e = dictate::engine::load(&dictate::core_options::engine(&config())).unwrap();
+    let (_dir, cfg) = int8_fixture();
+    let mut e = dictate::engine::load(&dictate::core_options::engine(&cfg)).unwrap();
     dictate::engine::warm_up(e.as_mut()).unwrap();
     let mut total = (0, 0);
     for (id, want) in reference() {
@@ -121,7 +131,8 @@ fn transcripts_match_onnx_asr() {
 #[test]
 #[ignore]
 fn final_pass_and_memory_budget() {
-    let mut e = dictate::engine::load(&dictate::core_options::engine(&config())).unwrap();
+    let (_dir, cfg) = int8_fixture();
+    let mut e = dictate::engine::load(&dictate::core_options::engine(&cfg)).unwrap();
     dictate::engine::warm_up(e.as_mut()).unwrap();
     let pcm = audio("t18");
     text_of(e.as_mut(), &pcm);
@@ -142,7 +153,8 @@ fn final_pass_and_memory_budget() {
 #[test]
 #[ignore]
 fn preview_window_pass_fits_the_step() {
-    let mut e = dictate::engine::load(&dictate::core_options::engine(&config())).unwrap();
+    let (_dir, cfg) = int8_fixture();
+    let mut e = dictate::engine::load(&dictate::core_options::engine(&cfg)).unwrap();
     dictate::engine::warm_up(e.as_mut()).unwrap();
     let window = e.capabilities().preview_window.expect("Parakeet has a preview window");
     let pcm = audio("t18");
@@ -167,7 +179,7 @@ fn preview_window_pass_fits_the_step() {
 #[test]
 #[ignore]
 fn streamer_runs_with_the_window() {
-    let cfg = config();
+    let (_dir, cfg) = int8_fixture();
     let mut e = dictate::engine::load(&dictate::core_options::engine(&cfg)).unwrap();
     dictate::engine::warm_up(e.as_mut()).unwrap();
     let pcm = audio("t18");
@@ -188,7 +200,8 @@ fn streamer_runs_with_the_window() {
 #[test]
 #[ignore]
 fn very_short_and_silent_inputs() {
-    let mut e = dictate::engine::load(&dictate::core_options::engine(&config())).unwrap();
+    let (_dir, cfg) = int8_fixture();
+    let mut e = dictate::engine::load(&dictate::core_options::engine(&cfg)).unwrap();
     let opts = DecodeOpts { audio_ctx: None, beam_size: 1, prompt: "" };
     for n in [0usize, 1, 320, 511, 16_000] {
         let pcm = vec![0.0f32; n];

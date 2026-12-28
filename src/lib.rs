@@ -26,7 +26,8 @@
 
 //! dictate – lokales Live-Diktat (whisper.cpp, CUDA).
 
-pub mod actions;
+/// Dictation's side of `dictate-actions`, the program of the text actions (phase 1, block 9): the forward of `act_*`.
+pub mod actions_tool;
 pub mod audio;
 pub mod bench;
 /// The configuration lives in the leaf crate `dictate-config` (phase 1, block 7); the old path stays.
@@ -34,19 +35,18 @@ pub use dictate_config as config;
 pub mod core_options;
 pub mod daemon;
 pub mod decode;
-pub mod diagnose;
+/// Dictation's side of `dictate-diagnose`, the program of the Linux diagnosis (phase 1, block 11): the forward of `diag_*`.
+pub mod diagnose_tool;
 pub mod engine;
 pub mod filter;
+pub mod frecency_migration;
 pub mod gain;
-/// The HTTP client lives in the leaf crate `dictate-net` (phase 1, block 3); the old path stays.
-pub use dictate_net as http;
 pub mod models;
-pub mod palette;
+pub mod palette_tool;
 /// The panic report without content lives in `dictate-guard` (phase 1, block 7), shared with the front ends; the old path stays.
 pub use dictate_guard::panic_report;
 pub mod pipeline;
 pub mod preroll;
-pub mod private_file;
 /// Kept at the crate root for existing callers; the module lives under `audio` (it implements `audio::AudioSource`).
 pub use audio::pulse_capture;
 /// The wire types of the dictation socket live in the leaf crate `dictate-protocol` (phase 1, block 7); the old path stays.
@@ -55,4 +55,10 @@ pub mod segment;
 pub mod simulate;
 pub mod stream;
 pub mod text_tool;
+/// The client of the separate programs (`dictate-text`, `dictate-actions`): socket, uid check, target, failures.
+pub mod tool;
 pub mod wav;
+// the guard of the test directories, shared by the tests of every crate (only for tests, std only)
+#[cfg(test)]
+#[path = "../tests/test_dir/mod.rs"]
+mod test_dir;

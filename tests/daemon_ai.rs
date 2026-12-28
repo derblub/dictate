@@ -111,6 +111,35 @@ fn server_error_keeps_raw_text() {
     assert_eq!(final_text(&ev), "hallo welt ");
 }
 
+/// The window of a tool has removed the mode that a profile names (`ai.toml`): the text stays as dictated, nothing goes to the
+/// provider, and the notice says why.
+#[test]
+fn a_profile_with_a_missing_mode_types_the_text_as_dictated() {
+    let m = Mock::start(|_| Resp::ok(json!({"message": {"content": "X"}})));
+    let mut c = cfg(&m.url, 2000);
+    c.ai.modes.insert("mine".into(), "Do it.".into());
+    c.profiles = vec![dictate::config::ProfileCfg { name: "default".into(), ai_mode: "mine".into(), ..Default::default() }];
+    let h = Harness::start_with_file(c.clone());
+    h.wait_state("idle");
+    let mut s = h.subscribe();
+    s.until_state(State::Idle);
+    assert_eq!(final_text(&dictate(&h, &mut s, "hallo")), "X ");
+    assert_eq!(m.requests().len(), 1);
+
+    let base = h.cfg_path.clone().unwrap();
+    c.save(&base).unwrap();
+    // dictation and the AI program of the harness have a folder each
+    for folder in [base.parent().unwrap(), &h.dir.join("text")] {
+        std::fs::write(folder.join("ai.toml"), format!("schema_version = 2\nendpoint = \"{}\"\ndefault_mode = \"clean\"\n", m.url)).unwrap();
+    }
+    let r = h.req(r#"{"cmd":"reload"}"#);
+    assert_eq!(r["ok"], true, "{r}");
+    let ev = dictate(&h, &mut s, "hallo");
+    assert_eq!(final_text(&ev), "hallo ");
+    assert!(matches!(errors(&ev).as_slice(), [e] if e.contains("unknown mode")), "{ev:?}");
+    assert_eq!(m.requests().len(), 1);
+}
+
 #[test]
 fn ai_off_or_no_mode_sends_nothing() {
     let m = Mock::start(|_| Resp::ok(json!({"message": {"content": "X"}})));
@@ -131,10 +160,7 @@ fn ai_test_and_ai_models_over_the_socket() {
         "/api/tags" => Resp::ok(json!({"models": [{"name": "qwen2.5:7b-instruct"}]})),
         _ => Resp::ok(json!({"message": {"content": "\"Hallo, Welt.\""}})),
     });
-    // KI-Schalter aus: Test und Modellliste funktionieren trotzdem
-    let mut c = cfg(&m.url, 2000);
-    c.features.ai = false;
-    let (h, _s) = ready(c);
+    let (h, _s) = ready(cfg(&m.url, 2000));
     let r = h.req(r#"{"cmd":"ai_test","mode":"clean","text":"hallo welt"}"#);
     assert_eq!(r, json!({"ok": true, "text": "Hallo, Welt."}));
     let r = h.req(r#"{"cmd":"ai_models"}"#);
@@ -143,6 +169,34 @@ fn ai_test_and_ai_models_over_the_socket() {
     assert_eq!(r["ok"], false);
     assert!(r["error"].as_str().unwrap().contains("unknown mode"), "{r}");
     assert_eq!(h.req(r#"{"cmd":"ai_test","mode":"clean"}"#)["ok"], false);
+}
+
+/// An older settings window sends its test whatever the switches say: while nothing uses AI the daemon refuses it itself, with
+/// or without the program behind it. The list of models sends no text and still works. Any one of the switches is enough.
+#[test]
+fn a_test_sends_nothing_while_nothing_uses_ai() {
+    let m = Mock::start(|r| match r.path.as_str() {
+        "/api/tags" => Resp::ok(json!({"models": [{"name": "m1"}]})),
+        _ => Resp::ok(json!({"message": {"content": "Hallo."}})),
+    });
+    let off = json!({"ok": false, "error": dictate::config::AI_OFF});
+    let line = r#"{"cmd":"ai_test","mode":"clean","text":"hallo"}"#;
+    let with = |on: fn(&mut Config)| {
+        let mut c = cfg(&m.url, 2000);
+        c.features.ai = false;
+        on(&mut c);
+        c
+    };
+    let (h, _s) = ready(with(|_| {}));
+    assert_eq!(h.req(line), off);
+    assert_eq!(m.requests().len(), 0, "nothing went out");
+    assert_eq!(h.req(r#"{"cmd":"ai_models"}"#)["ok"], true);
+    let (h, _s) = ready_without_text_tool(with(|_| {}));
+    assert_eq!(h.req(line), off);
+    for on in [(|c| c.features.ai = true) as fn(&mut Config), |c| c.features.actions = true, |c| c.diagnose.enabled = true] {
+        let (h, _s) = ready(with(on));
+        assert_eq!(h.req(line), json!({"ok": true, "text": "Hallo."}));
+    }
 }
 
 #[test]

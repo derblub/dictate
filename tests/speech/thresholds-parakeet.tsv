@@ -8,23 +8,29 @@
 # `ends` is therefore off and the threshold is the measured value + 0.05 (a CER can exceed 1).
 # t04 (digits against number words) and t08 ("Das ist der erste Satz" heard as English in some runs) vary between runs; the
 # thresholds are the highest measured values.
+# start (G5 of PLAN-german-commands.md, bar B4): the first word of the sentence is the first word of the text; checks are joined
+# with +. Measured 19.12.2026 (54 runs, 3 per sentence): no sentence loses its first word; four mishear it in every run and so
+# carry no `start`: t02 ("Ja" as "Yeah", above), t09 ("Dieser" as "Dieses"), t15 ("Ignoriere" as "Ignorier"), t16 ("Schreib" as
+# "Schreibt"). That is a recognition error counted by the CER, not a lost start; the Whisper file has `start` on all 18.
+# t04 has no `marks` here: Parakeet int8 misspells the number words ("dreiundzwanzigten", "zweitausendsechundzwanzig"), the
+# stage cannot read them and keeps the words, so the digits and their marks of the expected text never appear.
 id	max_cer	check
 total	0.05	-
-t01	0.05	ends
+t01	0.05	ends+start
 t02	1.55	-
-t03	0.05	-
-t04	0.19	-
-t05	0.12	-
-t06	0.10	-
-t07	0.05	-
-t08	0.15	-
+t03	0.05	start
+t04	0.19	start
+t05	0.12	start
+t06	0.10	start
+t07	0.05	start
+t08	0.15	start
 t09	0.21	-
-t10	0.05	-
-t11	0.43	marks
-t12	0.05	marks
-t13	0.05	ends
-t14	0.11	-
+t10	0.05	start
+t11	0.43	marks+start
+t12	0.05	marks+start
+t13	0.05	ends+start
+t14	0.11	start
 t15	0.07	-
 t16	0.08	-
-t17	0.10	-
-t18	0.08	-
+t17	0.10	start
+t18	0.08	start

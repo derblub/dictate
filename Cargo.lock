@@ -724,15 +724,22 @@ version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
+ "dictate-actions",
+ "dictate-actions-panel",
  "dictate-ai",
  "dictate-config",
+ "dictate-config-files",
  "dictate-core",
+ "dictate-diagnose",
  "dictate-engines",
  "dictate-finish",
+ "dictate-gtk-kit",
  "dictate-guard",
  "dictate-models",
- "dictate-net",
+ "dictate-palette",
+ "dictate-palette-panel",
  "dictate-protocol",
+ "dictate-socket",
  "dictate-text",
  "dictate-ui",
  "dirs",
@@ -741,6 +748,7 @@ dependencies = [
  "libpulse-binding",
  "libpulse-simple-binding",
  "rubato",
+ "rustix 1.1.5",
  "serde",
  "serde_json",
  "signal-hook",
@@ -748,7 +756,53 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
- "url",
+]
+
+[[package]]
+name = "dictate-actions"
+version = "0.4.0"
+dependencies = [
+ "dictate-ai",
+ "dictate-guard",
+ "dictate-socket",
+ "dictate-tool-config",
+ "dirs",
+ "serde",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "dictate-actions-panel"
+version = "0.4.0"
+dependencies = [
+ "async-channel",
+ "dictate-gtk-kit",
+ "dictate-gtk-panel",
+ "dictate-guard",
+ "dictate-socket",
+ "gtk4",
+ "libc",
+ "niri-ipc",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "dictate-actions-settings"
+version = "0.4.0"
+dependencies = [
+ "dictate-ai-config",
+ "dictate-config-files",
+ "dictate-egui-kit",
+ "dictate-guard",
+ "dictate-socket",
+ "dictate-tool-config",
+ "dictate-tool-window",
+ "egui",
+ "serde_json",
 ]
 
 [[package]]
@@ -778,6 +832,7 @@ version = "0.4.0"
 dependencies = [
  "anyhow",
  "dictate-ai-config",
+ "dictate-config-files",
  "dictate-finish",
  "dictate-models",
  "dictate-protocol",
@@ -791,11 +846,68 @@ dependencies = [
 ]
 
 [[package]]
+name = "dictate-config-files"
+version = "0.4.0"
+dependencies = [
+ "dictate-socket",
+ "libc",
+ "sha2",
+ "toml",
+ "toml_edit",
+]
+
+[[package]]
 name = "dictate-core"
 version = "0.4.0"
 dependencies = [
  "anyhow",
  "tracing",
+]
+
+[[package]]
+name = "dictate-diagnose"
+version = "0.4.0"
+dependencies = [
+ "dictate-ai",
+ "dictate-guard",
+ "dictate-socket",
+ "dictate-tool-config",
+ "dirs",
+ "libc",
+ "serde",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "dictate-diagnose-panel"
+version = "0.4.0"
+dependencies = [
+ "async-channel",
+ "dictate-gtk-kit",
+ "dictate-gtk-panel",
+ "dictate-guard",
+ "dictate-socket",
+ "gtk4",
+ "niri-ipc",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "dictate-diagnose-settings"
+version = "0.4.0"
+dependencies = [
+ "dictate-config-files",
+ "dictate-egui-kit",
+ "dictate-guard",
+ "dictate-socket",
+ "dictate-tool-config",
+ "dictate-tool-window",
+ "egui",
+ "serde_json",
 ]
 
 [[package]]
@@ -830,14 +942,27 @@ version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
+ "unicode-segmentation",
 ]
 
 [[package]]
 name = "dictate-gtk-kit"
 version = "0.4.0"
 dependencies = [
+ "dictate-guard",
  "libc",
  "serde_json",
+]
+
+[[package]]
+name = "dictate-gtk-panel"
+version = "0.4.0"
+dependencies = [
+ "async-channel",
+ "dictate-gtk-kit",
+ "dictate-guard",
+ "gtk4",
+ "tracing",
 ]
 
 [[package]]
@@ -855,11 +980,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "dictate-model-download"
+version = "0.4.0"
+dependencies = [
+ "dictate-models",
+ "dictate-net",
+ "libc",
+ "sha2",
+ "signal-hook",
+ "url",
+]
+
+[[package]]
 name = "dictate-models"
 version = "0.4.0"
 dependencies = [
  "dirs",
+ "libc",
+ "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -876,12 +1016,62 @@ dependencies = [
 ]
 
 [[package]]
+name = "dictate-palette"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "dictate-ai",
+ "dictate-guard",
+ "dictate-socket",
+ "dictate-tool-config",
+ "dirs",
+ "libc",
+ "serde",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+]
+
+[[package]]
+name = "dictate-palette-panel"
+version = "0.4.0"
+dependencies = [
+ "async-channel",
+ "dictate-gtk-kit",
+ "dictate-gtk-panel",
+ "dictate-guard",
+ "dictate-socket",
+ "gtk4",
+ "libc",
+ "niri-ipc",
+ "serde",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "dictate-palette-settings"
+version = "0.4.0"
+dependencies = [
+ "dictate-config-files",
+ "dictate-egui-kit",
+ "dictate-guard",
+ "dictate-socket",
+ "dictate-tool-config",
+ "dictate-tool-window",
+ "egui",
+ "serde_json",
+]
+
+[[package]]
 name = "dictate-protocol"
 version = "0.4.0"
 dependencies = [
  "anyhow",
  "dictate-guard",
- "libc",
+ "dictate-socket",
  "serde",
  "serde_json",
 ]
@@ -891,14 +1081,14 @@ name = "dictate-settings"
 version = "0.4.0"
 dependencies = [
  "anyhow",
- "dictate-ai-config",
- "dictate-config",
+ "dictate-config-files",
  "dictate-egui-kit",
  "dictate-gtk-kit",
  "dictate-guard",
+ "dictate-model-download",
  "dictate-models",
- "dictate-net",
  "dictate-protocol",
+ "dictate-socket",
  "dirs",
  "eframe",
  "egui",
@@ -907,7 +1097,16 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "url",
+]
+
+[[package]]
+name = "dictate-socket"
+version = "0.4.0"
+dependencies = [
+ "dictate-guard",
+ "libc",
+ "serde_json",
+ "tracing",
 ]
 
 [[package]]
@@ -915,13 +1114,56 @@ name = "dictate-text"
 version = "0.4.0"
 dependencies = [
  "dictate-ai",
+ "dictate-config-files",
  "dictate-guard",
+ "dictate-socket",
  "dirs",
- "libc",
  "serde_json",
  "toml",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "dictate-text-settings"
+version = "0.4.0"
+dependencies = [
+ "dictate-config-files",
+ "dictate-guard",
+ "dictate-socket",
+ "dictate-tool-window",
+]
+
+[[package]]
+name = "dictate-tool-config"
+version = "0.4.0"
+dependencies = [
+ "dictate-ai-config",
+ "dictate-config-files",
+ "dirs",
+ "serde",
+ "serde_json",
+ "toml",
+ "url",
+]
+
+[[package]]
+name = "dictate-tool-window"
+version = "0.4.0"
+dependencies = [
+ "dictate-ai-config",
+ "dictate-config",
+ "dictate-config-files",
+ "dictate-egui-kit",
+ "dictate-socket",
+ "dirs",
+ "eframe",
+ "egui",
+ "image",
+ "libc",
+ "serde_json",
+ "toml",
+ "toml_edit",
 ]
 
 [[package]]
@@ -931,10 +1173,11 @@ dependencies = [
  "anyhow",
  "async-channel",
  "clap",
- "dictate-config",
  "dictate-gtk-kit",
+ "dictate-gtk-panel",
  "dictate-guard",
  "dictate-protocol",
+ "dictate-socket",
  "gtk4",
  "gtk4-layer-shell",
  "libc",

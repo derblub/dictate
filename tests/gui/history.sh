@@ -69,5 +69,16 @@ if gui_start -- "$BIN" --page history; then
 fi
 gui_stop
 
+# 5. The daemon cannot delete the file: the page says so and asks no more for a confirmation
+if gui_start MOCK_CLEAR_FAILS=1 -- "$BIN" --page history; then
+  click_id history.clear
+  click_id history.clear_confirm
+  gui_waitfor '[[ $(gui_spot history.error) == *visible ]]' 5
+  check "clear: a failure is shown" "$([[ $(gui_spot history.error) == *visible ]] && echo yes)" yes
+  check "clear: the entries stay" "$([[ $(gui_spot 'history.delete[0]') == *[0-9]* ]] && echo yes)" yes
+  shot clear-failed
+fi
+gui_stop
+
 echo "== $fail check(s) failed, screenshots: $LOGS/history-*.png =="
 [ "$fail" -eq 0 ]

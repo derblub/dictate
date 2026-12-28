@@ -136,6 +136,19 @@ check "palette (run): done in the log" nested_wait 3 grep -q 'palette: launch_ap
 check "palette (run): Return on a confident match does not ask the AI" test "$(count 'pal_ask 7')" -eq "$a0"
 settle
 
+# --- P2b. Verlauf über Öffnungen (Durchsicht von PR 110, Befund 4): jede Öffnung ist ein neues Programm; das Overlay hält die
+# gewählten Eingaben im Speicher und gibt sie dem nächsten Fenster. „fakeapp“ (7 Zeichen) wurde eben gewählt: ↑ in der ersten Zeile ruft
+# sie zurück, die Anfrage mit 7 Zeichen kommt vom neuen Fenster. Das Log nennt nur die Zahl der Einträge, nie den Text
+e0=$(ui_has ' earlier entries')
+r7=$(count 'pal_resolve 7')
+pal_open || bad "palette (history): open"
+check "palette (history): the new window got the earlier inputs from the overlay" nested_wait 5 more_ui ' earlier entries' "$e0"
+check "palette (history): the count is at least one" bash -c "grep 'palette: [0-9]* earlier entries' '$UI_LOG' | tail -1 | grep -q 'palette: [1-9][0-9]* earlier entries'"
+key up
+check "palette (history): Up recalls the input of the window before" nested_wait 5 more 'pal_resolve 7' "$r7"
+check "palette (history): the log names no input" bash -c "! grep -q 'fakeapp' '$UI_LOG'"
+pal_close
+
 # --- P3. Return auf dem Fenster fokussiert es (echte niri-ID aus dem Kontext) -----------------------------------------
 c0=$(count 'pal_chosen focus_window')
 focus dictate-test-target
@@ -488,12 +501,14 @@ check "palette (own clipboard): CLIPBOARD holds the copied answer" clip_is_resul
 g0=$(acts grab_clipboard) f0=$(ui_has 'text actions: grab failed')
 pal_open || bad "palette (own clipboard): open"
 pal_type clip || bad "palette (own clipboard): type"
-t0=$(now_ns)
+# The old timer included GTK startup. Measure from the request on ui.sock,
+# including the niri check, and verify that no offer had to be fetched.
+own_before=$(ui_has 'from our own source')
 key return
 check "palette (own clipboard): act_grab with the source clipboard" nested_wait 5 more_acts grab_clipboard "$g0"
-dt=$((($(since "$t0" | grep -m 1 ' grab_clipboard ' | cut -d' ' -f1) - t0) / 1000000))
-# die Frist des Lesens ist 2 s (actions::selection::TIMEOUT); aus dem Speicher deutlich darunter
-if ((dt < 1000)); then ok "palette (own clipboard): grabbed fast ($dt ms)"; else bad "palette (own clipboard): grabbed fast ($dt ms, want < 1000)"; fi
+check "palette (own clipboard): read from memory" more_ui 'from our own source' "$own_before"
+dt=$(sed -nE 's/.*panel session [0-9]+: clipboard read, [0-9]+ chars in ([0-9]+) ms.*/\1/p' "$UI_LOG" | tail -n 1)
+if [[ $dt =~ ^[0-9]+$ ]] && ((dt < 1000)); then ok "palette (own clipboard): grabbed fast ($dt ms)"; else bad "palette (own clipboard): grabbed fast ($dt ms, want < 1000)"; fi
 check "palette (own clipboard): the daemon got the copied answer exactly" cmp -s "$D/grab.txt" "$D/result.txt"
 check "palette (own clipboard): no grab error" test "$(ui_has 'text actions: grab failed')" -eq "$f0"
 settle
@@ -544,14 +559,16 @@ key escape
 nested_wait 5 panel_down
 settle
 touch "$D/diag_off"
-c0=$(count 'pal_chosen diagnose') h0=$(ui_has 'palette: diagnose handed over to the diagnosis panel')
+c0=$(count 'pal_chosen diagnose') h0=$(ui_has 'palette: diagnose handed over to the diagnosis panel') e0=$(renders Error)
 pal_open || bad "palette (diagnose off): open"
 pal_type diagunit || bad "palette (diagnose off): type"
 key return
 nested_wait 5 more_ui 'palette: diagnose handed over to the diagnosis panel' "$h0" || bad "palette (diagnose off): handed over"
+# the panel is a program of its own since block 11b: wait for the drawn notice, then for a `pal_chosen` that must not come
+check "palette (diagnose off): the panel shows it" nested_wait 5 more_renders Error "$e0"
+check "palette (diagnose off): the panel is up" nested_wait 3 panel_up
 sleep 0.8
 check "palette (diagnose off): no pal_chosen" test "$(count 'pal_chosen diagnose')" -eq "$c0"
-check "palette (diagnose off): the panel shows it" panel_up
 rm -f "$D/diag_off"
 key escape
 nested_wait 5 panel_down

@@ -36,10 +36,8 @@
 //! Zwischenablage (`clip.rs`) oder eigene virtuelle Tastatur, über eine eigene Wayland-Verbindung (`wl.rs`); das
 //! fokussierte Fenster kommt über niri-IPC (`niri.rs`).
 //!
-//! Textaktionen (Block W3): Mod+I (`dictate-ui actions`) öffnet das Panel `dictate-panel` (`panel.rs`, schwebendes
-//! GTK-Fenster; Automat `ui::panel`), die Markierung liest der Ausgabe-Thread (`primary.rs`, nur PRIMARY), die
-//! `act_*`-Aufrufe laufen in `act.rs`, Replace über die Warteschlange der Ausgabe. Sperrt die Sitzung (logind auf dem
-//! System-Bus, `lock.rs`), schließt das Panel und die Sitzungen im Daemon werden gelöscht (`act_clear`, `diag_clear`).
+//! Mod+I starts a separate action panel through the overlay. The output thread reads PRIMARY and handles Copy
+//! and Replace after admission on the control socket. Session lock cancels the pending launch or active session.
 //!
 //! Befehlspalette (Block W5): Mod+Alt+Space (`dictate-ui palette`) öffnet die Quelle „palette“ im selben Fenster
 //! (`pal_view.rs`, Automat `ui::cmdpal`); `pal_resolve`/`pal_ask` laufen in `pal.rs`, ausgeführt wird über
@@ -48,28 +46,27 @@
 //! Schlank: die Teile ohne GTK stehen in der Bibliothek dieses Pakets, ohne die Bibliothek `dictate` (kein
 //! Whisper, kein CUDA im Link). Der Daemon bekommt keinen Bezug zum Display.
 
-use dictate_config as config;
 use dictate_protocol as protocol;
 use dictate_protocol::client as sock_client;
 use dictate_ui as ui;
 use dictate_ui::selection;
 
-mod act;
 mod app;
+mod chosen;
 mod clip;
-mod diag;
-mod diag_view;
+mod diagnose;
+mod launch;
 mod link;
 mod lock;
 mod mpris;
 mod niri;
 mod output;
 mod overlay;
-mod pal;
-mod pal_host;
-mod pal_view;
-mod panel;
+mod panel_link;
 mod primary;
+mod scopes;
+#[cfg(test)]
+mod test_dir;
 mod wl;
 
 use clap::{Parser, Subcommand};
@@ -123,17 +120,18 @@ fn init_logging() {
 
 /// Suchpfad aus genau einem Ordner mit Fake-Programmen (`--fake-programs`, L22): absolut, UTF-8, vorhanden. Sonst ein
 /// Fehler, denn `Programs::with_dirs` verwürfe den Ordner still, und ein leerer Suchpfad sähe wie ein Test aus
-fn fake_programs_dir(dir: &Path) -> Result<ui::pal_exec::Programs, String> {
+fn fake_programs_dir(dir: &Path) -> Result<dictate_gtk_kit::programs::Programs, String> {
     if !dir.is_absolute() || dir.to_str().is_none() {
         return Err(format!("--fake-programs needs an absolute UTF-8 path, not {}", dir.display()));
     }
     if !dir.is_dir() {
         return Err(format!("--fake-programs: {} is not a directory", dir.display()));
     }
-    Ok(ui::pal_exec::Programs::with_dirs([dir.to_path_buf()]))
+    Ok(dictate_gtk_kit::programs::Programs::with_dirs([dir.to_path_buf()]))
 }
 
 fn main() -> ExitCode {
+    dictate_socket::no_core_dump();
     dictate_guard::panic_report::install();
     // Argumente vor allem anderen: die kurzen Aufrufe berühren GTK und das Display nie
     let cli = Cli::parse();
@@ -150,7 +148,7 @@ fn main() -> ExitCode {
             // Suchpfad der Programme der Palette: der der Sitzung, in Tests nur der Ordner mit Fake-Programmen (L22).
             // Ein unbrauchbarer Ordner beendet: nie still auf den echten Suchpfad zurückfallen
             let programs = match fake_programs.as_deref().map(fake_programs_dir) {
-                None => ui::pal_exec::Programs::session(),
+                None => dictate_gtk_kit::programs::Programs::session(),
                 Some(Ok(p)) => {
                     tracing::info!("palette programs only from {} (test mode)", fake_programs.as_deref().unwrap_or(Path::new("")).display());
                     p
@@ -161,7 +159,7 @@ fn main() -> ExitCode {
                     return ExitCode::from(1);
                 }
             };
-            match app::run(fake_keys, boot_hint_ms.unwrap_or_default(), programs) {
+            match app::run(fake_keys, boot_hint_ms.unwrap_or_default(), programs, fake_programs) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     tracing::error!("{e}");
@@ -180,8 +178,7 @@ mod tests {
 
     #[test]
     fn fake_programs_must_be_an_absolute_directory() {
-        let dir = std::env::temp_dir().join(format!("dictate-ui-fakes-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("ui-fakes");
         let fake = dir.join("systemctl");
         std::fs::write(&fake, "#!/bin/sh\n").unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -191,6 +188,5 @@ mod tests {
         assert!(fake_programs_dir(std::path::Path::new("fakes")).is_err(), "relative");
         assert!(fake_programs_dir(&dir.join("missing")).is_err(), "missing");
         assert!(fake_programs_dir(&fake).is_err(), "a file");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

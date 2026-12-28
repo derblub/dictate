@@ -70,7 +70,8 @@ fn norm(s: &str) -> String {
 #[test]
 #[ignore]
 fn quiet_brio_over_pulse() {
-    let quiet = temp_dir().join("live-brio-m10.wav");
+    let tmp = temp_dir();
+    let quiet = tmp.join("live-brio-m10.wav");
     let brio = existing_audio("live-brio.wav");
     let st = Command::new("sox").args([brio.to_str().unwrap(), quiet.to_str().unwrap(), "gain", "-10"]).status().expect("sox");
     assert!(st.success());

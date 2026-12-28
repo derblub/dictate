@@ -2,20 +2,23 @@
 # Copyright (C) 2026 Daniel Kurdoghlian
 # Pushing Pixels, Vienna <https://pushingpixels.at>
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Installs the five programs of dictate from this checkout with one feature set: dictate, dictate-ui, dictate-hotkey,
-# dictate-settings and dictate-text, into ~/.cargo/bin (or the folder of CARGO_INSTALL_ROOT or --root).
+# Installs the sixteen programs of dictate from this checkout with one feature set: dictate, dictate-ui, dictate-hotkey,
+# dictate-settings, dictate-text, dictate-text-settings, dictate-actions, dictate-actions-settings, dictate-actions-panel, dictate-palette, dictate-palette-settings, dictate-palette-panel, dictate-diagnose, dictate-diagnose-settings, dictate-diagnose-panel and
+# dictate-model-download, into ~/.cargo/bin (or the folder of CARGO_INSTALL_ROOT or --root).
 #
 #   scripts/install.sh [--cuda [--onnx] | --cpu] [--dry-run] [-- <more arguments for cargo install>]
 #
 #   --cuda     default: Whisper on the GPU (the default features of the packages)
 #   --onnx     with --cuda: Parakeet as well (`--features onnx`, needs the system library ONNX Runtime)
 #   --cpu      no CUDA, with the ONNX engine (Parakeet): `--no-default-features --features onnx`
-#   --dry-run  print the five commands and run nothing
+#   --dry-run  print the sixteen commands and run nothing
 #
-# `dictate` and `dictate-settings` read the model catalogue of `dictate-models`, which the features `cuda` and `onnx`
-# shape (the default model, the engines that count as available). They must get the same features, or the settings window
-# and the daemon disagree about the default model and the availability of Parakeet. This script is the one place that
-# says so; `dictate-ui`, `dictate-hotkey` and `dictate-text` have no such features and always install as they are.
+# `dictate`, `dictate-settings` and `dictate-model-download` read the model catalogue of `dictate-models`, which the features
+# `cuda` and `onnx` shape (the default model, the engines that count as available). They must get the same features, or the
+# settings window and the daemon disagree about the default model and the availability of Parakeet, and the download of the
+# fp32 encoder does not match the engine. This script is the one place that
+# says so; `dictate-ui`, `dictate-hotkey`, `dictate-text`, `dictate-text-settings`, `dictate-actions`, `dictate-actions-settings`, `dictate-actions-panel`, `dictate-palette`, `dictate-palette-settings`, `dictate-palette-panel`, `dictate-diagnose`, `dictate-diagnose-settings` and `dictate-diagnose-panel` have no such features and always install
+# as they are.
 # Every package is installed with --locked. One `cargo install --path .` installs only `dictate`.
 
 set -euo pipefail
@@ -80,3 +83,22 @@ run crates/dictate-ui no
 run crates/dictate-hotkey no
 run crates/dictate-settings yes
 run crates/dictate-text no
+run crates/dictate-text-settings no
+run crates/dictate-actions no
+run crates/dictate-actions-settings no
+run crates/dictate-actions-panel no
+run crates/dictate-palette no
+run crates/dictate-palette-settings no
+run crates/dictate-palette-panel no
+run crates/dictate-diagnose no
+run crates/dictate-diagnose-settings no
+run crates/dictate-diagnose-panel no
+run crates/dictate-model-download yes
+
+if ((!dry_run)); then
+    cat <<'NOTICE'
+install.sh: done.
+After an update, restart dictate.service once before the first use of the new command palette: the daemon then moves the
+counts of frequent picks to the palette's own folder (see CHANGELOG.md). Units of the programs are copied as the README says.
+NOTICE
+fi

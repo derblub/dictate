@@ -46,7 +46,13 @@
 
 pub mod client;
 pub mod ctl;
+pub mod limits;
 pub mod peer;
+pub mod window;
+// the guard of the test directories, shared by the tests of every crate (only for tests, std only)
+#[cfg(test)]
+#[path = "../../../tests/test_dir/mod.rs"]
+mod test_dir;
 
 use dictate_guard::SecretText;
 use serde::{Deserialize, Serialize};
@@ -87,6 +93,52 @@ impl Source {
     /// Gehört die Sitzung der Befehlspalette (Schalter `palette.enabled`, Modell `palette.model`)?
     pub fn is_palette(self) -> bool {
         self != Source::Selection
+    }
+}
+
+/// Upper bound for a selection sent to the actions server.
+pub const ACTIONS_MAX_CHARS: usize = 30_000;
+pub const TYPING_DELAY_MS: (u64, u64) = (0, 1000);
+pub const DEFAULT_PAUSE_MEDIA: bool = true;
+
+/// Fallback for an older daemon that does not send the terminal list.
+pub fn default_terminals() -> Vec<String> {
+    [
+        "Alacritty",
+        "kitty",
+        "XTerm",
+        "URxvt",
+        "st-256color",
+        "org.wezfurlong.wezterm",
+        "foot",
+        // Native Wayland app IDs. XWayland clients report their X11 class.
+        "footclient",
+        "com.mitchellh.ghostty",
+        "org.gnome.Console",
+        "org.gnome.Ptyxis",
+        "org.gnome.Terminal",
+        "org.kde.konsole",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TypingCfg {
+    pub delay_ms: u64,
+    /// The old top-level key `trailing_space` remains a read alias.
+    pub trailing_space: bool,
+    /// Outside terminals, `paste` uses the clipboard if the target has no input method. `type` uses the keyboard.
+    pub output: String,
+    /// Wayland app IDs for which the overlay skips the input method. Exact, case-insensitive matches.
+    pub keyboard_only_app_ids: Vec<String>,
+}
+
+impl Default for TypingCfg {
+    fn default() -> Self {
+        TypingCfg { delay_ms: 12, trailing_space: true, output: "paste".into(), keyboard_only_app_ids: Vec::new() }
     }
 }
 
@@ -237,8 +289,12 @@ pub enum Request {
     },
     Subscribe,
     GetConfig,
-    /// Vollständige oder teilweise Konfiguration als JSON; Schlüssel der obersten Ebene ersetzen die bisherigen
-    SetConfig(Value),
+    /// Vollständige oder teilweise Konfiguration als JSON; Schlüssel der obersten Ebene ersetzen die bisherigen. `base`: the
+    /// same keys as the client had read them; then only the fields that differ from them change.
+    SetConfig {
+        config: Value,
+        base: Option<Value>,
+    },
     Reload,
     ListSources,
     ListModels,
@@ -299,11 +355,11 @@ pub enum Request {
     /// niri festlegt; `None` = leer) lokal
     /// auflösen. `env` ist die Umgebung der Sitzung des Aufrufers (der Dienst hat oft eine kürzere): `PATH` und
     /// `XDG_CURRENT_DESKTOP` entscheiden über `TryExec` und `OnlyShowIn` (`PATH` auch darüber, ob Zwischenablage und
-    /// Emoji angeboten werden, `palette::widgets`), `XDG_DATA_DIRS` und `XDG_DATA_HOME` über die Verzeichnisse mit den
+    /// Emoji angeboten werden, `dictate_palette::widgets`), `XDG_DATA_DIRS` und `XDG_DATA_HOME` über die Verzeichnisse mit den
     /// `.desktop`-Dateien. Eingabe und Kontext gehen nie ins Log (`SecretText` zeigt in `Debug` nur die Länge). Antwort:
     /// `{"ok":true,"candidates":[…],"confident":false,"web_search_url":"https://…{query}","terminal":[…],
     /// "project_command":[…],"clipboard_command":[…],"emoji_command":[…]}` (die letzten fünf aus `[palette]`,
-    /// `palette::service::ExecPrefs`)
+    /// `dictate_palette::service::ExecPrefs`)
     PalResolve {
         input: SecretText,
         context: Option<SecretText>,
@@ -393,8 +449,8 @@ pub const DIAG_COLLECT_REPLY_TIMEOUT: std::time::Duration = std::time::Duration:
 
 /// Längste `pal_resolve`- und `pal_ask`-Zeile: Eingabe und Kontext bis 256 KiB (so viel nahm der frühere Client der
 /// Palette an; W5 übernimmt die Grenze), dazu die Umgebung der Sitzung (vier Werte, je höchstens
-/// `palette::service::MAX_ENV_BYTES`) und die JSON-Maskierung
-/// (`ui::pal_context::CONTEXT_BUDGET` hält das ein; Test `the_worst_line_fits_the_daemon` in `palette::ui_mirror`).
+/// `dictate_palette::service::MAX_ENV_BYTES`) und die JSON-Maskierung
+/// (`ui::pal_context::CONTEXT_BUDGET` hält das ein; Test `the_worst_line_fits_the_daemon` in `tests/palette_ui_mirror.rs`).
 /// Lives in the protocol, not in the daemon, so the palette checks it without linking the daemon.
 pub const MAX_PAL_RESOLVE_LINE: usize = 512 * 1024;
 
@@ -449,6 +505,7 @@ impl FieldKind {
 const REQUEST_FIELDS: &[(&str, FieldKind)] = &[
     ("app", FieldKind::Str),
     ("config", FieldKind::Any),
+    ("base", FieldKind::Any),
     ("limit", FieldKind::Uint),
     ("query", FieldKind::Str),
     ("on", FieldKind::Bool),
@@ -514,6 +571,8 @@ struct RawRequest {
     app: Option<String>,
     #[serde(default)]
     config: Option<Value>,
+    #[serde(default)]
+    base: Option<Value>,
     #[serde(default)]
     limit: Option<u64>,
     #[serde(default)]
@@ -610,7 +669,10 @@ impl Request {
             "toggle" if raw.app.as_deref().is_some_and(|a| !a.trim().is_empty()) => Request::Toggle { app: raw.app.unwrap_or_default().trim().to_string() },
             "get_config" => Request::GetConfig,
             "set_config" => match raw.config {
-                Some(c) if c.is_object() => Request::SetConfig(c),
+                Some(config) if config.is_object() => match raw.base {
+                    Some(base) if !base.is_object() => return Err("set_config: \"base\" must be an object".into()),
+                    base => Request::SetConfig { config, base },
+                },
                 _ => return Err("set_config needs a \"config\" object".into()),
             },
             "reload" => Request::Reload,
@@ -714,7 +776,8 @@ impl Request {
             }
             Request::Subscribe => json!({"cmd": "subscribe"}),
             Request::GetConfig => json!({"cmd": "get_config"}),
-            Request::SetConfig(c) => json!({"cmd": "set_config", "config": c}),
+            Request::SetConfig { config, base: None } => json!({"cmd": "set_config", "config": config}),
+            Request::SetConfig { config, base: Some(base) } => json!({"cmd": "set_config", "config": config, "base": base}),
             Request::Reload => json!({"cmd": "reload"}),
             Request::ListSources => json!({"cmd": "list_sources"}),
             Request::ListModels => json!({"cmd": "list_models"}),
@@ -1072,7 +1135,11 @@ mod tests {
             (r#"{"cmd":"commands"}"#, Commands),
             (r#"{"cmd":"meter","on":true}"#, Meter { on: true }),
             (r#"{"cmd":"meter","on":false}"#, Meter { on: false }),
-            (r#"{"cmd":"set_config","config":{"threads":2}}"#, SetConfig(json!({"threads": 2}))),
+            (r#"{"cmd":"set_config","config":{"threads":2}}"#, SetConfig { config: json!({"threads": 2}), base: None }),
+            (
+                r#"{"cmd":"set_config","config":{"threads":2},"base":{"threads":1}}"#,
+                SetConfig { config: json!({"threads": 2}), base: Some(json!({"threads": 1})) },
+            ),
         ];
         for (line, want) in cases.clone() {
             assert_eq!(Request::parse(line), Ok(want.clone()), "{line}");
@@ -1080,6 +1147,7 @@ mod tests {
         assert!(Request::parse(r#"{"cmd":"meter"}"#).is_err());
         assert!(Request::parse(r#"{"cmd":"set_config"}"#).is_err());
         assert!(Request::parse(r#"{"cmd":"set_config","config":[1]}"#).is_err());
+        assert!(Request::parse(r#"{"cmd":"set_config","config":{},"base":1}"#).is_err());
         // Roundtrip über to_line
         for (_, r) in cases {
             if let History { .. } = r {

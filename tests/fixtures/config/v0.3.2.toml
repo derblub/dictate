@@ -1,0 +1,24 @@
+# my notes: ask for a new key in spring
+language = "en"
+max_gain_db = 12
+
+[features]
+preroll = true
+ai = true
+
+[vocabulary]
+terms = ["PostgreSQL", "niri"]
+
+[vocabulary.replacements]
+"post gress" = "PostgreSQL"
+
+[[profiles]]
+name = "mail"
+match_class = ["thunderbird"]
+ai_mode = "email"
+
+[ai]
+preset = "openai"
+provider = "openai"
+api_key_file = "/home/someone/keys/openai"
+default_mode = "clean"

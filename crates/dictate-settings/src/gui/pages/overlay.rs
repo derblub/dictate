@@ -29,6 +29,7 @@
 //! eingestellten Deckkraft, Rahmen `outline_variant`. Bildschirm und Overlay im selben Maßstab, damit Lage, Abstand und
 //! Breite stimmen (Lesart L52). Die Vorschau ist ruhend (feste Pegel, kein Zeitgeber, Messpunkt M3).
 
+use crate::config::limits;
 use crate::gui::{theme::*, widgets::*, App};
 use crate::ui::palette::{RADIUS, RADIUS_CONTROL};
 use crate::ui::wave::{self, size, Tone, Wave};
@@ -142,10 +143,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             chips(ui, &mut o.position, &[("bottom", "Bottom".into()), ("top", "Top".into())]);
         });
         field(ui, "Distance from the screen edge", None, errs[4].as_deref(), |ui, e| {
-            number(ui, &mut o.bottom_margin, 0, 1000, " px", e);
+            number(ui, &mut o.bottom_margin, limits::OVERLAY_BOTTOM_MARGIN, " px", e);
         });
         field(ui, "Widest the text may grow", Some("Longer text wraps to a second line."), errs[1].as_deref(), |ui, e| {
-            number(ui, &mut o.max_width, 200, 4000, " px", e);
+            number(ui, &mut o.max_width, limits::OVERLAY_MAX_WIDTH, " px", e);
         });
     });
 
@@ -155,7 +156,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         });
         field(ui, "Opacity", Some("Only for a see-through background."), errs[3].as_deref(), |ui, _| {
             ui.horizontal(|ui| {
-                slider(ui, &mut o.opacity, 0.1, 1.0, 0.05, 320.0);
+                slider(ui, &mut o.opacity, limits::OVERLAY_OPACITY, 0.05, 320.0);
                 ui.label(mono(format!("{:.2}", o.opacity)));
             });
         });

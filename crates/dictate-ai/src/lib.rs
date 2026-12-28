@@ -26,8 +26,8 @@
 
 //! `dictate-ai`: the AI provider client of dictate (phase 1, block 8 of `PLAN-phase-1-core-split.md`): ask, the structured
 //! answer, the model list, streamed deltas, the cancel flag and the capability caches, over the one HTTP client of
-//! `dictate-net`. Moved unchanged from `src/pipeline/ai.rs` of the root crate, which re-exports it under that path until
-//! block 11.
+//! `dictate-net`. Moved unchanged from `src/pipeline/ai.rs` of the root crate, which links it only in its tests since
+//! block 11b.
 //!
 //! The network-free part (the `[ai]` section `AiCfg`, the presets and the fixed prompts with `INPUT_GUARD` and
 //! `ASK_FRAME`) is the crate `dictate-ai-config`; this crate re-exports all of it, so every program that calls a provider

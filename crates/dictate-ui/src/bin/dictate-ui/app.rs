@@ -29,40 +29,37 @@
 //! des Tastenzustands im Takt `hold::POLL` nur, solange gehalten wird; die Geräte werden dafür bei jedem Halten neu
 //! geöffnet und danach geschlossen.
 //!
-//! Drei Panels teilen sich ein Fenster (`panel.rs`), offen ist höchstens eins: Textaktionen (`ui::panel`, Mod+I),
-//! Diagnose (`ui::diag_panel`, Mod+Shift+I) und Befehlspalette (`ui::cmdpal`, Mod+Alt+Space). Das Kürzel eines anderen
-//! Panels schließt das offene nur; die Eingaben des Fensters gehören der offenen Quelle (Reihenfolge Diagnose, Palette,
-//! Textaktionen). Sperre, Fokusverlust und Leerlauf schließen jedes.
+//! The windows of the text actions, the command palette and the diagnosis are programs of their own; the overlay launches
+//! them, admits their session on `ui.sock` and keeps one open at a time.
 //!
 //! Mod+E bei offener Palette nimmt für ihre Eingabezeile auf (`ui::voice_owner`, L23): Zustand, Mitschrift, Pegel und
 //! `final` dieser Sitzung gehen an den Automaten statt an Overlay und Ausgabe, ausgeführt wird nie.
 
-use crate::act::{self, Act, ActMsg};
-use crate::diag::{self, Diag, DiagMsg};
+use crate::diagnose::{self, Clearer};
+use crate::launch::{self, Start, Ticket};
 use crate::link::{self, Commander, CtlServer, Msg};
 use crate::lock::Logind;
 use crate::mpris::Mpris;
 use crate::output::{Done, Output};
 use crate::overlay::Overlay;
-use crate::pal::{Origin, PalIo, PalMsg};
-use crate::panel::{PanelUi, UiEv};
+use crate::panel_link::{LinkMsg, Sessions};
 use crate::protocol::{self, Event, State};
 use crate::ui::boot_hint::{self, Asker, Next, Timing};
-use crate::ui::cmdpal::{self, CmdPal, Lane, VoicePhase};
 use crate::ui::ctl::{self, UiCmd};
-use crate::ui::diag_panel::{self, DiagPanel};
 use crate::ui::fake_keys::FileKeys;
 use crate::ui::hold::{self, DaemonCmd, Hold, Out};
 use crate::ui::keys::{Evdev, KeySource};
 use crate::ui::last_text::LastText;
 use crate::ui::output::{OutCfg, Queue};
-use crate::ui::pal_exec::{self, ExecCtx, Handoff, Outcome, Programs};
 use crate::ui::palette::{self, Palette, Source};
-use crate::ui::panel::{Effect, Panel, Phase};
+use crate::ui::panel_link::Handoff;
+use crate::ui::panel_link::Kind;
 use crate::ui::view::{self, NoticeKind};
 use crate::ui::voice_owner::{Route, VoiceOwner};
+use dictate_gtk_kit::programs::{settings_launch, Programs};
 use dictate_guard::{wipe, SecretText};
 use dictate_protocol::Source as TextSource;
+use dictate_socket::panel::{Event as PanelEvent, Outcome, VoiceState};
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use std::cell::RefCell;
@@ -78,15 +75,10 @@ const NOTICE: Duration = Duration::from_secs(3);
 /// Hinweis im Overlay, solange kein Modell geladen ist (klickbar -> dictate-settings --page model)
 const MODEL_HINT_TEXT: &str = "No speech model installed · Click or press Mod+E to download";
 const MODEL_HINT_SHOW: Duration = Duration::from_secs(20);
+/// A pasted text nobody has fetched yet (`clip.rs`): it may still arrive, and until then it is what a paste by hand inserts
+const UNCONFIRMED: &str = "has not taken the text yet. It stays in the clipboard until it is pasted";
 /// Hinweis, wenn das Halten nicht erkannt wurde und die Aufnahme als Schalter weiterläuft (`hold::Out::Latched`)
 const LATCHED_TEXT: &str = "Key release not detected: press the dictate key again to stop";
-
-/// Ein Kürzel kam, der Fokus wird gerade im Hilfsthread gemerkt (bei der Palette auch der Kontext)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Opening {
-    Actions,
-    Palette,
-}
 
 struct Notice {
     text: String,
@@ -169,51 +161,51 @@ struct App {
     last_timer: Option<glib::SourceId>,
     out: Option<Output>,
     out_cfg: OutCfg,
-    /// Textaktionen: Automat, Fenster (beim ersten Zeigen angelegt), Daemon-Seite
-    panel: Panel,
-    panel_ui: Option<PanelUi>,
-    act: Act,
-    /// Mod+I oder Mod+Alt+Space kam, der Fokus wird gerade gemerkt; `open_cancelled`: ein weiteres Kürzel (oder die
-    /// Sperre) kam vorher
-    opening: Option<Opening>,
-    open_cancelled: bool,
-    /// Zeitgeber für `Panel::next_deadline`
-    panel_timer: Option<glib::SourceId>,
+    ticket: Option<Ticket>,
+    /// The panel that opens as soon as the panels of earlier overlays have ended
+    opening: Option<Start>,
+    /// The panel processes of this overlay that still run
+    children: HashMap<u32, launch::Child>,
+    /// Where the scopes of the panels are noted for the next overlay (`scopes.rs`)
+    panels: PathBuf,
     /// Laufende Replace-Aufträge der Ausgabe: Nummer → Zeichen
-    replaces: HashMap<u64, u64>,
+    replaces: HashMap<u64, Replacing>,
     /// Sperr-Erkennung (logind); `None` nur ganz am Anfang
     logind: Option<Logind>,
     /// Medien pausieren, solange aufgenommen wird (`mpris.rs`, F2)
     media: Mpris,
-    /// Diagnose: Automat, Daemon-Seite (`diag.rs`), Zeitgeber für `DiagPanel::next_deadline`
-    diag: DiagPanel,
-    diag_io: Diag,
-    diag_timer: Option<glib::SourceId>,
+    /// Deletes the report at `dictate-diagnose` when the session of its panel ends, on lock and at the start (`diagnose.rs`)
+    clearer: Clearer,
+    /// The open panel session is one of the diagnosis (as of the last [`apply_link`])
+    diagnosing: bool,
     model_hint: ModelHint,
     boot: Boot,
-    /// Befehlspalette: Automat, Daemon-Seite und Ausführen (`pal.rs`), Zeitgeber für `CmdPal::next_deadline`
-    cmdpal: CmdPal,
-    pal_io: PalIo,
-    pal_timer: Option<glib::SourceId>,
-    /// Kontext der offenen Palette (Fenstertitel; beim Schließen überschrieben) und das Fenster, das vor dem Öffnen
-    /// fokussiert war (nie das Panel, `pal_host::NiriHost::opened`)
-    pal_ctx: Option<SecretText>,
-    pal_focus: Option<u64>,
-    /// `app_id` des Fensters `pal_focus` (für eine Übergabe an die Textaktionen: Replace)
-    pal_app: Option<String>,
+    /// The search path of programs, for the settings window that a panel asks for (`open_settings`)
+    programs: Programs,
     /// Übergabe aus der Palette an die Textaktionen bzw. die Diagnose: Absicht und Ziel-ID für `pal_chosen`, sobald das
     /// Panel Erfolg meldet (`Effect::Chosen`, Lesart L34); vergessen, sobald das Panel zu ist. Nie loggen
-    act_origin: Option<(&'static str, String)>,
-    diag_origin: Option<(&'static str, String)>,
+    act_origin: Option<Deferred>,
     /// Wem die laufende bzw. nächste Aufnahme gehört (Fenster oder Palette)
     voice: VoiceOwner,
     /// The daemon's control socket, resolved once at start
     sock: PathBuf,
+    /// The panel session of a panel program on `ui.sock` (`panel_link.rs`, block 9c-2b)
+    sessions: Sessions,
+    /// `--fake-programs`: the folder with the fake programs of a test run, passed on to the palette's program when it is
+    /// launched (block 10c-1)
+    fake_programs: Option<PathBuf>,
 }
 
 type Shared = Rc<RefCell<App>>;
 
-pub fn run(fake_keys: Option<PathBuf>, boot_timing: Timing, programs: Programs) -> Result<(), String> {
+/// The `pal_chosen` that waits for the panel that took over from the palette: intent and target id (never logged; wiped when
+/// it is dropped, review of 10c-1, N3). It goes straight to `dictate-palette` ([`crate::chosen`])
+struct Deferred {
+    intent: &'static str,
+    target_id: SecretText,
+}
+
+pub fn run(fake_keys: Option<PathBuf>, boot_timing: Timing, programs: Programs, fake_programs: Option<PathBuf>) -> Result<(), String> {
     let start = Instant::now();
     if std::env::var_os("WAYLAND_DISPLAY").is_none() {
         return Err("WAYLAND_DISPLAY is not set: dictate-ui runs only in a Wayland session".into());
@@ -224,17 +216,19 @@ pub fn run(fake_keys: Option<PathBuf>, boot_timing: Timing, programs: Programs) 
     let tx_media = tx.clone();
     // both sockets only in $XDG_RUNTIME_DIR/dictate (or the override variables), never in a shared directory
     let sock = protocol::socket_path()?;
-    let _ctl = CtlServer::bind(ctl::socket_path()?, tx.clone())?;
-    // `app_id` der GTK-Fenster (GTK nimmt den Programmnamen): nur das Panel ist ein Fenster, das Overlay eine
-    // Layer-Fläche mit eigenem Namensraum
-    glib::set_prgname(Some(crate::panel::APP_ID));
+    let ctl = ctl::socket_path()?;
+    let panels = crate::scopes::file_for(&ctl);
+    let _ctl = CtlServer::bind(ctl, tx.clone())?;
+    // the overlay has no window of its own, only a layer surface with a namespace of its own; the program name stays the
+    // `app_id` of the panels, so that whatever GTK would ever open here is taken for one of them
+    glib::set_prgname(Some(dictate_gtk_panel::APP_ID));
     gtk::init().map_err(|e| format!("cannot initialise GTK: {e}"))?;
     let overlay = Overlay::new(start)?;
     overlay.prepare();
     info!("GTK ready after {} ms", start.elapsed().as_millis());
 
-    let cmd = Commander::spawn(sock.clone(), tx.clone());
-    link::spawn_listener(sock.clone(), tx.clone());
+    let events = link::spawn_listener(sock.clone(), tx.clone());
+    let cmd = Commander::spawn(sock.clone(), tx.clone(), events);
 
     let open_keys: Arc<dyn Fn() -> Box<dyn KeySource> + Send + Sync> = match fake_keys {
         Some(p) => {
@@ -249,10 +243,6 @@ pub fn run(fake_keys: Option<PathBuf>, boot_timing: Timing, programs: Programs) 
         }),
     };
     let out = Output::spawn(tx.clone(), open_keys.clone())?;
-    let act = Act::spawn(sock.clone(), out.handle(), tx.clone());
-    let back = tx.clone();
-    let diag_io = Diag::spawn(sock.clone(), out.handle(), move |m| back.send_blocking(Msg::Diag(m)).is_ok());
-    let pal_io = PalIo::spawn(sock.clone(), programs, tx.clone());
     let app: Shared = Rc::new(RefCell::new(App {
         hold: Hold::new(),
         state: State::Idle,
@@ -276,28 +266,21 @@ pub fn run(fake_keys: Option<PathBuf>, boot_timing: Timing, programs: Programs) 
         last_timer: None,
         out: Some(out),
         out_cfg: OutCfg::default(),
-        panel: Panel::new(),
-        panel_ui: None,
-        act,
+        ticket: None,
         opening: None,
-        open_cancelled: false,
-        panel_timer: None,
+        children: HashMap::new(),
+        panels,
+        fake_programs,
+        sessions: Sessions::default(),
         replaces: HashMap::new(),
         logind: None,
         media: Mpris::new(tx_media),
-        diag: DiagPanel::new(),
-        diag_io,
-        diag_timer: None,
+        clearer: Clearer::new(diagnose::endpoint()),
+        diagnosing: false,
         model_hint: ModelHint::default(),
         boot: Boot { asker: Asker::new(boot_timing), hint: TimedHint::default() },
-        cmdpal: CmdPal::new(),
-        pal_io,
-        pal_timer: None,
-        pal_ctx: None,
-        pal_focus: None,
-        pal_app: None,
+        programs,
         act_origin: None,
-        diag_origin: None,
         voice: VoiceOwner::new(),
         sock: sock.clone(),
     }));
@@ -311,6 +294,8 @@ pub fn run(fake_keys: Option<PathBuf>, boot_timing: Timing, programs: Programs) 
     if boot_timing != Timing::default() {
         info!("boot hint: test timing {boot_timing:?}");
     }
+    // an overlay that died took its panel along (both run in one unit), and nobody cleared then: a report of before goes now
+    app.borrow().clearer.clear();
     boot_ask_later(&app, boot_timing.first);
     watch_palette(&app);
     // Sperre: vor dem ersten Kürzel abonnieren (asynchron, blockiert nie)
@@ -352,14 +337,9 @@ pub fn run(fake_keys: Option<PathBuf>, boot_timing: Timing, programs: Programs) 
         info!("exiting during a recording: cancelling it");
         link::cancel_on_exit();
     }
-    // Offenes Panel: Sitzung im Daemon löschen (Markierung und Antwort nicht liegen lassen)
-    if app.borrow().panel.is_open() {
-        act::clear_now(&sock);
-    }
     // Offene Diagnose: ebenso (Bericht und Antwort nicht liegen lassen)
-    if app.borrow().diag.is_open() {
-        diag::clear_now(&sock);
-    }
+    // the panel ends with this unit: its own clear may not go out any more
+    app.borrow().clearer.at_exit(app.borrow().diagnosing);
     // Was wir pausiert haben, wieder abspielen (synchron und knapp; der Hauptthread läuft nicht mehr)
     app.borrow_mut().media.shutdown();
     // Ausgabe beenden: laufenden Auftrag abbrechen, Tasten loslassen, Eingabemethode zerstören
@@ -403,11 +383,6 @@ fn handle_msg(this: &Shared, msg: Msg) {
         Msg::Ctl(UiCmd::PasteLast) => {
             info!("shortcut paste-last");
             paste_last(this);
-        }
-        Msg::Pal(m) => pal_msg(this, m),
-        Msg::PalAskTimeout(ms) => {
-            debug!("palette: AI timeout {ms} ms");
-            this.borrow_mut().pal_io.set_ask_timeout_ms(ms);
         }
         Msg::BootHint(ans) => boot_answer(this, ans),
         Msg::ModelReady { ready, hint } => {
@@ -456,7 +431,7 @@ fn handle_msg(this: &Shared, msg: Msg) {
                 ClickAction::Model => {
                     info!("model hint: clicked");
                     render(this);
-                    let opened = open_settings(this.borrow().pal_io.programs(), "model");
+                    let opened = open_settings(&this.borrow().programs, "model");
                     if !opened {
                         notice(this, "Open dictate-settings › Model to download a model".into(), NoticeKind::Info);
                     }
@@ -468,28 +443,49 @@ fn handle_msg(this: &Shared, msg: Msg) {
                 ClickAction::None => {}
             }
         }
-        Msg::Act(m) => act_msg(this, m),
-        Msg::Diag(m) => diag_msg(this, m),
-        Msg::Panel(ev) => panel_ev(this, ev),
+        Msg::ChildExited(pid) => {
+            let mut a = this.borrow_mut();
+            a.children.remove(&pid);
+            if a.ticket.as_ref().is_some_and(|t| t.pid == pid) {
+                let name = panel_name(a.ticket.as_ref().map(|t| t.start.kind));
+                a.ticket = None;
+                a.act_origin = None;
+                drop(a);
+                info!("{name}: panel process exited before connecting");
+                notice(this, format!("{} ended before it opened. The reason is in the log: journalctl --user -u dictate-ui", capital(name)), NoticeKind::Info);
+            }
+        }
+        Msg::OpenPanel => {
+            let start = this.borrow_mut().opening.take();
+            if let Some(start) = start {
+                launch_panel(this, start);
+            }
+        }
+        Msg::TicketExpired(pid) => {
+            let mut a = this.borrow_mut();
+            if a.ticket.as_ref().is_some_and(|t| t.pid == pid) {
+                let name = panel_name(a.ticket.as_ref().map(|t| t.start.kind));
+                a.ticket = None;
+                a.act_origin = None;
+                drop(a);
+                info!("{name}: launch ticket expired before panel connected");
+                notice(this, format!("{} did not start in time", capital(name)), NoticeKind::Info);
+            }
+        }
+        Msg::WindowDeadline(id) => {
+            // the notice names the panel of the session that ends, not always the text actions (review of PR 110)
+            let name = panel_name(this.borrow().sessions.kind());
+            let effects = this.borrow_mut().sessions.deadline(id);
+            if !effects.is_empty() {
+                apply_link(this, effects);
+                notice(this, format!("Cannot verify the {name} window"), NoticeKind::Info);
+            }
+        }
+        Msg::Link(m) => link_msg(this, m),
         Msg::Lock(ev) => {
             let reason = this.borrow_mut().logind.as_mut().and_then(|l| l.event(ev));
             if let Some(r) = reason {
                 locked(this, r);
-            }
-            // Erkennung an- oder ausgegangen, während das Panel offen ist: Hinweis nachziehen
-            let mut a = this.borrow_mut();
-            let a = &mut *a;
-            let off = a.logind.as_ref().is_some_and(Logind::off);
-            if let Some(ui) = a.panel_ui.as_mut() {
-                if ui.set_lock_off(off) {
-                    if a.panel.is_open() {
-                        ui.render(&a.panel);
-                    } else if a.diag.is_open() {
-                        ui.render_diag(&mut a.diag);
-                    } else if a.cmdpal.is_open() {
-                        ui.render_pal(&a.cmdpal, Instant::now());
-                    }
-                }
             }
         }
         Msg::Ctl(c) => {
@@ -497,31 +493,48 @@ fn handle_msg(this: &Shared, msg: Msg) {
                 tracing::debug!(target: "dictate_capture", stage = "ui_dispatch");
             }
             info!("shortcut {}", c.name());
-            let outs = {
+            // Decided before the hold state changes (review of PR 110, finding 3): while the palette is on its way a
+            // recording shortcut only ever stops. A start that went out earlier can still wait in the command queue or at the
+            // daemon (a slow first start, a recording that is still finalizing), and no time window or event tells reliably
+            // that it is done; the `stop` goes behind it in the same queue, never starts anything and takes a waiting start
+            // back. No polling and no latch is left that could stop or start anything later
+            let mut dropped = vec![];
+            let (say, outs) = {
                 let mut a = this.borrow_mut();
+                let a = &mut *a;
                 match c {
-                    UiCmd::Hold => a.hold.press(Instant::now()),
-                    UiCmd::Toggle => a.hold.toggle(),
+                    UiCmd::Hold | UiCmd::Toggle => {
+                        let not_ready = palette_not_ready(a);
+                        recording_shortcut(c == UiCmd::Toggle, not_ready, a.state, &mut a.hold, Instant::now())
+                    }
                     UiCmd::Cancel => {
                         a.clear_notice();
-                        a.cancel_output();
+                        dropped = a.cancel_output();
                         // eine Aufnahme der Palette: ihr `final` verwerfen (`cancel` schickt `hold.cancel` ohnehin)
                         a.voice.cancel();
-                        a.hold.cancel()
+                        (false, a.hold.cancel())
                     }
                     UiCmd::Actions | UiCmd::Diagnose | UiCmd::Palette | UiCmd::PasteLast => unreachable!("handled above"),
                 }
             };
+            // the panel of a Replace that never began shows its text again
+            for r in dropped {
+                replace_ended(this, r, &Done::Stopped, false);
+            }
+            // the notice never replaces the effects: the stop goes out in every case (review of PR 110, third round)
+            if say {
+                info!("palette: recording not started, the window is not verified yet");
+                notice(this, "Command palette is not ready yet".into(), NoticeKind::Info);
+            }
             apply(this, outs);
             if c == UiCmd::Cancel {
-                // die Aufnahme-Ansicht der Palette weg (die Liste kehrt zurück)
-                let effects = this.borrow_mut().cmdpal.voice_state(None);
-                apply_pal(this, effects);
+                // the recording view of the palette's panel goes (its list returns)
+                this.borrow_mut().sessions.push(PanelEvent::VoiceState(VoiceState::Idle));
             }
             render(this);
         }
         Msg::Event(ev) => event(this, ev),
-        Msg::Connected | Msg::Quit => {}
+        Msg::Quit => {}
         Msg::Keys { gen, keys } => {
             {
                 let mut a = this.borrow_mut();
@@ -536,17 +549,18 @@ fn handle_msg(this: &Shared, msg: Msg) {
             apply(this, outs);
         }
         Msg::Disconnected => {
-            let (outs, effects) = {
+            let outs = {
                 let mut a = this.borrow_mut();
                 a.state = State::Idle;
                 a.media.recording(false);
                 a.stable.clear();
                 a.tail.clear();
                 a.voice.reset();
-                (a.hold.reset(), a.cmdpal.voice_state(None))
+                a.queue.forget_undo();
+                a.sessions.push(PanelEvent::VoiceState(VoiceState::Idle));
+                a.hold.reset()
             };
             apply(this, outs);
-            apply_pal(this, effects);
             render(this);
         }
         Msg::Limit(n) => {
@@ -561,25 +575,20 @@ fn handle_msg(this: &Shared, msg: Msg) {
             a.out_cfg = c;
         }
         Msg::Media(m) => this.borrow_mut().media.on(m),
-        Msg::OutputDone { id, done } => {
+        Msg::OutputDone { id, done, began, written_window } => {
             let replaced = this.borrow_mut().replaces.remove(&id);
-            let note = if let Some(chars) = replaced {
-                Some(match &done {
-                    Done::Written => (format!("Replaced {}", crate::ui::panel::plural(chars, "character", "characters")), NoticeKind::Info),
-                    Done::Stopped => ("Replace stopped".to_string(), NoticeKind::Info),
-                    Done::Unconfirmed => ("The window did not take the text. Copy it instead.".to_string(), NoticeKind::Info),
-                    Done::Failed(e) => (format!("Replace: {e}"), NoticeKind::Error),
-                })
+            let note = if let Some(r) = replaced {
+                replace_ended(this, r, &done, began)
             } else {
                 match &done {
                     Done::Written | Done::Stopped => None,
-                    Done::Unconfirmed => Some(("Dictation: the window did not take the pasted text".to_string(), NoticeKind::Info)),
+                    Done::Unconfirmed => Some((format!("Dictation: the window {UNCONFIRMED}"), NoticeKind::Info)),
                     Done::Failed(e) => Some((format!("Dictation: {e}"), NoticeKind::Error)),
                 }
             };
             {
                 let mut a = this.borrow_mut();
-                a.queue.done(id);
+                a.queue.done(id, written_window);
                 a.pump_output();
             }
             if let Some((text, kind)) = note {
@@ -599,7 +608,7 @@ fn handle_msg(this: &Shared, msg: Msg) {
                 let outs = if cmd == DaemonCmd::Start && seq == a.start_seq { a.hold.reset() } else { vec![] };
                 let opened = if model_missing {
                     a.model_hint.hint.end();
-                    Some(open_settings(a.pal_io.programs(), "model"))
+                    Some(open_settings(&a.programs, "model"))
                 } else {
                     None
                 };
@@ -644,11 +653,10 @@ fn show_model_missing(this: &Shared, msg: String, profile: Option<String>, opene
 }
 
 fn event(this: &Shared, ev: Event) {
-    let now = Instant::now();
     match ev {
         Event::State { state } => {
             debug!("daemon state {}", state.name());
-            let (outs, effects) = {
+            let outs = {
                 let mut a = this.borrow_mut();
                 let a = &mut *a;
                 let was_recording = matches!(a.state, State::Loading | State::Listening);
@@ -667,7 +675,6 @@ fn event(this: &Shared, ev: Event) {
                         }
                     );
                 }
-                let mut effects = vec![];
                 match route {
                     Route::Window => {
                         if recording && !was_recording {
@@ -682,12 +689,12 @@ fn event(this: &Shared, ev: Event) {
                     }
                     // nie `recording_started` und keine Eingabemethode: das `final` geht nicht in die Ausgabe
                     Route::Palette => {
-                        effects = a.cmdpal.voice_state(match state {
-                            State::Loading => Some(VoicePhase::Loading),
-                            State::Listening => Some(VoicePhase::Listening),
-                            State::Finalizing => Some(VoicePhase::Finalizing),
-                            State::Idle | State::Error => None,
-                        });
+                        a.sessions.push(PanelEvent::VoiceState(match state {
+                            State::Loading => VoiceState::Loading,
+                            State::Listening => VoiceState::Listening,
+                            State::Finalizing => VoiceState::Finalizing,
+                            State::Idle | State::Error => VoiceState::Idle,
+                        }));
                     }
                     Route::Discard => {}
                 }
@@ -702,10 +709,9 @@ fn event(this: &Shared, ev: Event) {
                 if recording && a.notice.as_ref().is_some_and(|n| n.kind == NoticeKind::Error) {
                     a.clear_notice();
                 }
-                (a.hold.daemon_state(recording), effects)
+                a.hold.daemon_state(recording)
             };
             apply(this, outs);
-            apply_pal(this, effects);
             render(this);
         }
         Event::Partial { stable, tail } => {
@@ -723,11 +729,8 @@ fn event(this: &Shared, ev: Event) {
                     }
                 }
                 Route::Palette => {
-                    let (mut stable, mut tail) = (stable, tail);
-                    let effects = this.borrow_mut().cmdpal.voice_partial(&stable, &tail);
-                    wipe(&mut stable);
-                    wipe(&mut tail);
-                    apply_pal(this, effects);
+                    // the texts move into the event (a `SecretText` wipes them when it drops)
+                    this.borrow_mut().sessions.push(PanelEvent::VoicePartial { stable: SecretText::new(stable), tail: SecretText::new(tail) });
                 }
                 Route::Discard => {
                     let (mut stable, mut tail) = (stable, tail);
@@ -747,22 +750,24 @@ fn event(this: &Shared, ev: Event) {
                     }
                 }
                 Route::Palette => {
-                    let effects = this.borrow_mut().cmdpal.voice_level(view::level_from_db(db) as f32);
-                    apply_pal(this, effects);
+                    let level = view::level_from_db(db) as f32;
+                    this.borrow_mut().sessions.push(PanelEvent::VoiceLevel(level));
                 }
                 Route::Discard => {}
             }
         }
         Event::Final { mut text, cancelled, keys, .. } => {
             let mut remembered = false;
+            let mut refused_undo = false;
             // Ins Log nur Länge und Tasten, nie den Text
-            let effects = {
+            {
                 let mut a = this.borrow_mut();
                 let a = &mut *a;
                 let chars = text.chars().count();
-                let effects = match a.voice.final_event() {
+                match a.voice.final_event() {
                     Route::Window => {
                         let queued = a.queue.on_final(&text, &keys, cancelled);
+                        refused_undo = !queued && !cancelled && text.is_empty() && !keys.is_empty();
                         // nur ein ausgegebenes Diktat wird gemerkt (nie ein abgebrochenes, nie die Palette)
                         if queued {
                             a.last.remember(&text, Instant::now());
@@ -773,29 +778,29 @@ fn event(this: &Shared, ev: Event) {
                         } else {
                             info!("final: {chars} chars, {} keys, {}", keys.len(), if queued { "queued for output" } else { "discarded" });
                         }
-                        vec![]
                     }
                     // Tasten im `final` („undo that“) gehören nie zur Eingabezeile; ausgeführt wird nie (B5)
                     Route::Palette => {
                         info!("final: {chars} chars for the command palette{}", if cancelled { " (cancelled)" } else { "" });
-                        a.cmdpal.voice_final(if cancelled { "" } else { &text }, now)
+                        // the panel on `ui.sock` gets the same: an empty text if cancelled; the input line is replaced, never run
+                        a.sessions.push(PanelEvent::VoiceFinal { text: SecretText::new(if cancelled { String::new() } else { text.clone() }) });
                     }
                     Route::Discard => {
                         info!("final: {chars} chars of a cancelled palette recording, discarded");
-                        vec![]
                     }
-                };
+                }
                 wipe(&mut text);
                 a.stable.clear();
                 a.tail.clear();
                 a.state = State::Idle;
                 a.pump_output();
-                effects
-            };
+            }
+            if refused_undo {
+                notice(this, "Nothing to undo: the last dictation was not confirmed".into(), NoticeKind::Info);
+            }
             if remembered {
                 arm_last_timer(this);
             }
-            apply_pal(this, effects);
             render(this);
         }
         Event::Error { msg, model_missing, profile } => {
@@ -803,7 +808,7 @@ fn event(this: &Shared, ev: Event) {
                 let opened = {
                     let mut a = this.borrow_mut();
                     a.model_hint.hint.end();
-                    open_settings(a.pal_io.programs(), "model")
+                    open_settings(&a.programs, "model")
                 };
                 show_model_missing(this, msg, profile, opened);
             } else {
@@ -859,9 +864,6 @@ fn reload_palette(this: &Shared, path: &std::path::Path) {
         Source::Fallback(why) => info!("palette: built-in Tokyo Night ({why})"),
     }
     if this.borrow().overlay.palette() != p {
-        if let Some(ui) = this.borrow_mut().panel_ui.as_mut() {
-            ui.update_palette(p.clone());
-        }
         this.borrow_mut().overlay.set_palette(p);
         render(this);
     }
@@ -892,20 +894,75 @@ impl App {
     }
 
     /// Mod+Ctrl+E: Ausgabe leeren und abbrechen (Befund 2), ein spätes `final` verwerfen (Befund 3)
-    fn cancel_output(&mut self) {
+    fn cancel_output(&mut self) -> Vec<Replacing> {
         let in_flight = self.in_flight();
         let c = self.queue.cancel(in_flight);
         if let (Some(id), Some(out)) = (c.running, &self.out) {
             out.cancel(id);
         }
-        // verworfene Replace-Aufträge vergessen (der laufende meldet sich noch)
-        self.replaces.retain(|id, _| Some(*id) == c.running);
+        // no `OutputDone` comes for a Replace that never began (the running one still tells its end)
+        let dropped: Vec<u64> = self.replaces.keys().copied().filter(|id| Some(*id) != c.running).collect();
+        let dropped = dropped.into_iter().filter_map(|id| self.replaces.remove(&id)).collect();
         if c.running.is_some() || c.dropped > 0 {
             info!("output cancelled ({} running, {} waiting dropped)", c.running.map_or(0, |_| 1), c.dropped);
         }
         if !in_flight {
             self.pump_output();
         }
+        dropped
+    }
+}
+
+impl App {
+    /// The panel of `session` no longer waits for its Replace: take the job back, or stop it if it runs (then `OutputDone`
+    /// tells its end)
+    fn stop_replace(&mut self, session: u64) {
+        let Some(id) = self.replaces.iter().find(|(_, r)| r.session == session).map(|(id, _)| *id) else { return };
+        info!("text actions: the panel hung up, output job {id} is stopped");
+        if self.queue.take_back(id) {
+            self.replaces.remove(&id);
+            self.clear_notice();
+        } else if let Some(out) = &self.out {
+            out.cancel(id);
+        }
+    }
+}
+
+/// A Replace in the output queue
+struct Replacing {
+    chars: u64,
+    /// The panel session that waits for its end
+    session: u64,
+}
+
+/// What the end of the output job of a Replace means for its text. `began`: something was sent to the window
+fn replace_outcome(done: &Done, began: bool) -> (Outcome, String) {
+    let not_all = if began { Outcome::Unclear } else { Outcome::Nothing };
+    match done {
+        Done::Written => (Outcome::Written, String::new()),
+        Done::Unconfirmed => (Outcome::Clipboard, String::new()),
+        Done::Stopped => (not_all, "it was stopped".into()),
+        Done::Failed(e) => (not_all, e.clone()),
+    }
+}
+
+/// A Replace has ended: its panel hears how, and shows the text again if it is not in the window. The notice is for what the
+/// panel does not say
+fn replace_ended(this: &Shared, r: Replacing, done: &Done, began: bool) -> Option<(String, NoticeKind)> {
+    let (outcome, reason) = replace_outcome(done, began);
+    let (heard, effects) = this.borrow_mut().sessions.replace_done(r.session, outcome, reason);
+    apply_link(this, effects);
+    if heard && matches!(done, Done::Stopped | Done::Failed(_)) {
+        // "Replacing ... Mod+Ctrl+E stops" no longer holds, and the panel says the rest
+        this.borrow_mut().clear_notice();
+        render(this);
+    }
+    match done {
+        Done::Written => Some((format!("Replaced {}", crate::ui::panel::plural(r.chars, "character", "characters")), NoticeKind::Info)),
+        Done::Unconfirmed => Some((format!("The window {UNCONFIRMED}"), NoticeKind::Info)),
+        _ if heard => None,
+        Done::Stopped => Some(("Replace stopped".to_string(), NoticeKind::Info)),
+        Done::Failed(e) => Some((format!("Replace: {e}"), NoticeKind::Error)),
     }
 }
 
@@ -1018,10 +1075,10 @@ fn render(this: &Shared) {
 
 /// Boot-Hinweis nur, wenn das Overlay sonst nichts zeigt, kein Panel offen und die Sitzung nicht gesperrt ist
 fn overlay_free(a: &App) -> bool {
-    a.notice.is_none() && !a.in_flight() && !a.panel.is_open() && !a.diag.is_open() && !a.cmdpal.is_open() && a.opening.is_none() && !session_locked(a)
+    a.notice.is_none() && !a.in_flight() && !own_panel_open(a) && !a.sessions.is_open() && !session_locked(a)
 }
 
-/// Nach `after` den Daemon fragen, ob der vorige Boot unsauber endete (`diag_boot_hint`), in einem Hilfsthread
+/// Nach `after` das Diagnoseprogramm fragen, ob der vorige Boot unsauber endete (`diag_boot_hint`), in einem Hilfsthread
 fn boot_ask_later(this: &Shared, after: Duration) {
     let weak = Rc::downgrade(this);
     // einmalig: läuft ab und wird nie entfernt
@@ -1032,9 +1089,9 @@ fn boot_ask_later(this: &Shared, after: Duration) {
             (a.tx.clone(), a.boot.asker.attempt())
         };
         info!("boot hint: asking (attempt {attempt})");
-        let sock = this.borrow().sock.clone();
+        let ep = this.borrow().clearer.endpoint();
         let spawned = std::thread::Builder::new().name("boot-hint".into()).spawn(move || {
-            let ans = diag::boot_hint(&sock);
+            let ans = diagnose::boot_hint(&ep);
             let _ = tx.send_blocking(Msg::BootHint(ans));
         });
         if let Err(e) = spawned {
@@ -1054,6 +1111,49 @@ fn boot_answer(this: &Shared, ans: boot_hint::Answer) {
         }
         Next::Done => {}
     }
+}
+
+/// What a start shortcut (hold or toggle) does while the palette is on its way
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gate {
+    /// No palette is pending: the shortcut works as always
+    Allow,
+    /// A recording runs, loads or is held: only a `stop` goes out (it never starts one)
+    Stop,
+    /// Nothing is known to run: the same `stop` goes out, because a start that went out earlier may still wait, and the
+    /// user is told why no recording starts (review of 10c-1, N1)
+    StopAndSay,
+}
+
+fn palette_gate(palette_not_ready: bool, state: State, holding: bool) -> Gate {
+    if !palette_not_ready {
+        Gate::Allow
+    } else if holding || matches!(state, State::Loading | State::Listening) {
+        // `Loading` may be a model that loads without a recording, and a `stop` then does nothing: it never starts
+        Gate::Stop
+    } else {
+        // idle, finalizing (the recording is gone, a toggle would be a new start) or failed: a start from before the
+        // palette may still be queued (`pending_start` at the daemon); the stop takes it back
+        Gate::StopAndSay
+    }
+}
+
+/// The hold-to-talk or toggle shortcut as one decision: the effects for the hold state and whether the user is told that
+/// the palette is not ready. While the palette is on its way the effects are those of [`Hold::stop_only`] in every state
+/// of the daemon, never a start; without a palette on its way they are those of the plain shortcut. The caller applies
+/// the effects whatever it says to the user
+fn recording_shortcut(toggle: bool, palette_not_ready: bool, state: State, hold: &mut Hold, now: Instant) -> (bool, Vec<Out>) {
+    match palette_gate(palette_not_ready, state, hold.polling() || hold.latched()) {
+        Gate::Allow if toggle => (false, hold.toggle()),
+        Gate::Allow => (false, hold.press(now)),
+        Gate::Stop => (false, hold.stop_only()),
+        Gate::StopAndSay => (true, hold.stop_only()),
+    }
+}
+
+/// The palette is on its way (its launch ticket is not redeemed yet) or its window is not verified yet
+fn palette_not_ready(a: &App) -> bool {
+    a.sessions.palette_pending() || a.opening.as_ref().or(a.ticket.as_ref().map(|t| &t.start)).is_some_and(|s| s.kind == Kind::Palette)
 }
 
 /// Folgen der Haltelogik ausführen
@@ -1145,138 +1245,117 @@ fn stop_polling(this: &Shared) {
 
 // --- Textaktionen ---------------------------------------------------------------------------------------------
 
-/// Mod+I: offen schließt; zu: erst den Fokus merken (Hilfsthread), dann öffnen. Eine offene Diagnose oder Palette
-/// schließt nur (ein Panel zur Zeit)
+/// Mod+I: offen schließt; zu: öffnen. Eine offene Diagnose oder Palette endet mit ihrer Sitzung (ein Panel zur Zeit,
+/// `session_closed_for_own_panel`)
 fn actions_key(this: &Shared) {
-    if this.borrow().diag.is_open() {
-        info!("text actions: the diagnosis is open, closing it");
-        let effects = this.borrow_mut().diag.close();
-        apply_diag(this, effects);
+    if session_closed_for_own_panel(this, "text actions") {
         return;
     }
-    if this.borrow().cmdpal.is_open() {
-        info!("text actions: the command palette is open, closing it");
-        let effects = this.borrow_mut().cmdpal.close();
-        apply_pal(this, effects);
-        return;
-    }
-    let mut refused = false;
-    let effects = {
-        let mut a = this.borrow_mut();
-        if a.panel.is_open() {
-            a.panel.close()
-        } else if session_locked(&a) {
-            info!("text actions: session is locked, not opening");
-            refused = true;
-            vec![]
-        } else if a.opening.is_some() {
-            // ein weiteres Kürzel, bevor das Panel offen ist: keins öffnen
-            a.open_cancelled = true;
-            vec![]
-        } else {
-            a.opening = Some(Opening::Actions);
-            a.open_cancelled = false;
-            act::capture_focus(a.tx.clone());
-            vec![]
-        }
-    };
-    apply_panel(this, effects);
-    if refused {
-        // sichtbar machen: hinge der Hinweis von logind, sähe der User sonst nur ein stummes Mod+I
+    if session_locked(&this.borrow()) {
+        info!("text actions: session is locked, not opening");
         notice(this, "Text actions: the session is locked".into(), NoticeKind::Info);
+    } else {
+        start_panel(this, Start::default());
     }
 }
 
-fn act_msg(this: &Shared, m: ActMsg) {
-    let now = Instant::now();
-    let effects = {
-        let mut a = this.borrow_mut();
-        match m {
-            ActMsg::Opened(target) => {
-                // nur das eigene Öffnen verbrauchen (ein Öffnen der Palette bleibt unberührt)
-                let mine = a.opening == Some(Opening::Actions);
-                if mine {
-                    a.opening = None;
-                }
-                let go = mine && !std::mem::take(&mut a.open_cancelled) && !session_locked(&a) && !a.diag.is_open() && !a.cmdpal.is_open();
-                if go && !a.panel.is_open() {
-                    info!("text actions: opening (window {})", if target.window.is_some() { "known" } else { "unknown" });
-                    a.panel.toggle(target, now)
-                } else {
-                    vec![]
-                }
-            }
-            ActMsg::Grabbed { gen, res } => {
-                if let Err(e) = &res {
-                    info!("text actions: grab failed: {e}");
-                }
-                a.panel.grab_done(gen, res, now)
-            }
-            ActMsg::Run { gen, run_gen, ev } => a.panel.run_event(gen, run_gen, ev, now),
-            ActMsg::Copied { gen, block, res } => {
-                let ok_block = matches!((&res, block), (Ok(_), Some(_))) && gen == a.panel.gen();
-                let out = a.panel.copied(gen, block, res);
-                if let (true, Some(i)) = (ok_block, block) {
-                    let App { panel, panel_ui, .. } = &mut *a;
-                    if let Some(ui) = panel_ui.as_mut() {
-                        ui.block_copied(i, panel);
-                    }
-                }
-                out
-            }
-        }
-    };
-    apply_panel(this, effects);
+/// What the user calls the panel of a kind, for the log and the notices
+fn panel_name(kind: Option<Kind>) -> &'static str {
+    match kind {
+        Some(Kind::Palette) => "command palette",
+        Some(Kind::Diagnose) => "diagnosis",
+        _ => "text actions",
+    }
 }
 
-fn panel_ev(this: &Shared, ev: UiEv) {
-    // ein Panel zur Zeit: die Eingaben gehören der offenen Diagnose, sonst der offenen Palette, sonst den Textaktionen
-    if this.borrow().diag.is_open() {
-        return diag_ev(this, ev);
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+/// The fields of the `panel_open` reply that the overlay adds to what the shortcut chose. The source has a meaning only for
+/// the text actions: the palette's panel and the diagnosis read no text here (review of 10c-1, N8)
+pub(crate) fn complete_meta(start: &mut Start, lock_off: bool) {
+    if start.kind == Kind::Actions {
+        start.meta["source"] = start.source.as_str().into();
     }
-    if this.borrow().cmdpal.is_open() {
-        return pal_ev(this, ev);
+    start.meta["lock_off"] = lock_off.into();
+}
+
+/// Opens a panel, after the panels that an earlier overlay left behind have ended (one panel at a time)
+fn start_panel(this: &Shared, start: Start) {
+    if !crate::scopes::available() {
+        return launch_panel(this, start);
     }
-    let now = Instant::now();
-    let effects = {
+    let tx = {
         let mut a = this.borrow_mut();
-        match ev {
-            UiEv::Key { name, mods, down: true } => a.panel.key_press(&name, mods, now),
-            UiEv::Key { name, down: false, .. } => {
-                a.panel.key_release(&name, now);
-                vec![]
-            }
-            UiEv::Activate(id) => {
-                debug!("panel: click {id}");
-                a.panel.activate(&id, now)
-            }
-            UiEv::Hover(id) => {
-                debug!("panel: hover {}", id.as_deref().unwrap_or("-"));
-                a.panel.hover(id.as_deref())
-            }
-            UiEv::FocusLost => {
-                if a.panel.is_open() {
-                    info!("text actions: panel lost the focus, closing");
+        a.opening = Some(start);
+        a.tx.clone()
+    };
+    end_other_panels(this, move || drop(tx.send_blocking(Msg::OpenPanel)));
+}
+
+/// Ends the panels that have no session with this overlay: those of an earlier one, and an own one that hung up and still shows
+/// the text of a Replace
+fn end_other_panels(this: &Shared, done: impl FnOnce() + 'static) {
+    let app = this.clone();
+    let a = this.borrow();
+    for c in a.children.values().filter(|c| c.left) {
+        info!("ending the panel that shows the text of a Replace without a session");
+        if let Err(e) = crate::scopes::terminate(&c.process) {
+            debug!("it has ended already: {e}");
+        }
+    }
+    crate::scopes::end_others(a.panels.clone(), move || app.borrow().children.values().map(|c| c.scope.clone()).collect(), done);
+}
+
+fn launch_panel(this: &Shared, mut start: Start) {
+    let mut a = this.borrow_mut();
+    let kind = start.kind;
+    complete_meta(&mut start, a.logind.as_ref().is_some_and(Logind::off));
+    match launch::launch(start, a.fake_programs.as_deref(), a.tx.clone()) {
+        Ok((ticket, process, input)) => {
+            let tx = a.tx.clone();
+            let pid = ticket.pid;
+            a.ticket = Some(ticket);
+            let scope = crate::scopes::name(pid);
+            let pending = match (scope, process.and_then(|p| Ok((p.try_clone()?, p)))) {
+                (Ok(scope), Ok((process, handle))) => {
+                    a.children.insert(pid, launch::Child { scope: scope.clone(), process, left: false });
+                    Some(crate::scopes::enclose(a.panels.clone(), scope, pid, handle))
                 }
-                a.panel.focus_lost()
-            }
-            UiEv::CloseRequest => a.panel.close(),
-            // nur Diagnose und Palette haben ein Eingabefeld (der Text wird beim Freigeben überschrieben)
-            UiEv::FieldText(_) | UiEv::FieldFocus | UiEv::PalChanged | UiEv::Vanished(_) => vec![],
-            UiEv::Tick => {
-                let App { panel, panel_ui, .. } = &mut *a;
-                if let Some(ui) = panel_ui.as_mut() {
-                    ui.update_secs(panel);
-                    ui.fit_pending();
-                    if panel.phase == Phase::Result && !ui.copied_shown() {
-                        ui.render(panel);
+                (Err(e), _) | (_, Err(e)) => {
+                    warn!("panel process {pid} has no scope of its own: {e}");
+                    None
+                }
+            };
+            let app = this.clone();
+            glib::spawn_future_local(async move {
+                let lifetime = match pending {
+                    Some(pending) => pending.await,
+                    None => crate::scopes::Lifetime::Unavailable,
+                };
+                if let Some(ticket) = app.borrow_mut().ticket.as_mut().filter(|t| t.pid == pid) {
+                    if let Err(e) = ticket.release(input, lifetime) {
+                        warn!("panel process {pid} did not receive its ticket: {e}");
                     }
                 }
-                vec![]
-            }
+            });
+            glib::timeout_add_local_once(launch::WAIT, move || {
+                let _ = tx.try_send(Msg::TicketExpired(pid));
+            });
         }
-    };
-    apply_panel(this, effects);
+        Err(e) => {
+            a.act_origin = None;
+            drop(a);
+            let name = panel_name(Some(kind));
+            match &e {
+                launch::LaunchError::Missing { programs, .. } => warn!("{name}: not opened, missing next to dictate-ui: {}", programs.join(", ")),
+                launch::LaunchError::Io(e) => warn!("{name}: not opened: {e}"),
+            }
+            notice(this, e.notice(name), NoticeKind::Error);
+        }
+    }
 }
 
 /// Sitzung gesperrt (oder Schlaf): Panel schließen, Markierung, Antwort und Diagnose im Daemon löschen (Regel 7, wie
@@ -1285,29 +1364,33 @@ fn panel_ev(this: &Shared, ev: UiEv) {
 /// Sperrbildschirm weiter). Ein Mod+I, dessen Fokus gerade gemerkt wird, öffnet danach nicht mehr (sonst läse es
 /// PRIMARY hinter dem Sperrbildschirm).
 fn locked(this: &Shared, reason: crate::ui::lock::Reason) {
-    let effects = {
+    {
         let mut a = this.borrow_mut();
-        let open = a.panel.is_open();
+        let open = a.sessions.is_open();
         info!("session locked ({}): {}clearing the text actions and the diagnosis", reason.name(), if open { "closing the panel, " } else { "" });
-        if a.opening.is_some() {
-            a.open_cancelled = true;
-        }
-        a.cancel_output();
+        // a Replace that never began needs no answer: its panel closes with the session below
+        drop(a.cancel_output());
         // Sperre: die Aufnahme endet (der Abbruch kommt als Zustand nach), die Medien laufen weiter
         a.media.recording(false);
         a.last.clear();
-        a.act.clear_all_now();
-        // `close` bricht eine laufende Aktion ab (`act_cancel`) und verbirgt das Fenster
-        a.panel.close()
-    };
-    apply_panel(this, effects);
-    // die Diagnose ebenso (legt einen laufenden Aufruf auf, `diag_clear` ging schon oben)
-    let effects = this.borrow_mut().diag.close();
-    apply_diag(this, effects);
-    // die Palette: schließen legt `pal_resolve` und `pal_ask` auf und bricht eine Aufnahme ab (im Daemon ist nichts zu
-    // löschen, `pal_*` hat keine Sitzung)
-    let effects = this.borrow_mut().cmdpal.close();
-    apply_pal(this, effects);
+        a.queue.forget_undo();
+        a.ticket = None;
+        a.opening = None;
+        a.act_origin = None;
+        let sock = a.sock.clone();
+        std::thread::spawn(move || {
+            let _ = link::request(&sock, &protocol::Request::ActClear);
+        });
+        // straight at the program that holds the report, repeated until it is confirmed (security review of PR 111)
+        a.clearer.clear();
+    }
+    // the panel session of a panel program ends (`closed` `locked`); its read, copy or Replace that ends later goes
+    // nowhere
+    let effects = this.borrow_mut().sessions.lock();
+    apply_link(this, effects);
+    // the panels of the palette and of the diagnosis are sessions like the text actions' one: `sessions.lock()` ended them.
+    // A panel without a session with this overlay shows its text until it is ended here
+    end_other_panels(this, || {});
 }
 
 /// Sitzung gerade gesperrt (dann öffnet das Panel nicht, auch nicht über den Steuer-Socket)
@@ -1315,115 +1398,173 @@ fn session_locked(a: &App) -> bool {
     a.logind.as_ref().is_some_and(Logind::locked)
 }
 
-/// Folgen des Automaten ausführen, dann den Zeitgeber neu stellen
-fn apply_panel(this: &Shared, effects: Vec<Effect>) {
+/// Replace of the text actions (the built-in panel or a panel session): queue an output job that types `text` into
+/// `window` once it has the focus again; returns the notice
+fn queue_replace(a: &mut App, session: u64, text: String, window: u64) -> (String, NoticeKind) {
+    let chars = text.chars().count() as u64;
+    let id = a.queue.push_replace(text, window);
+    a.replaces.insert(id, Replacing { chars, session });
+    info!("text actions: replace queued as output job {id} ({chars} chars)");
+    a.pump_output();
+    (format!("Replacing {}. Mod+Ctrl+E stops", crate::ui::panel::plural(chars, "character", "characters")), NoticeKind::Info)
+}
+
+// --- Panel session of a panel program on `ui.sock` (block 9c-2b) -------------------------------------------------
+
+/// Is the overlay opening a panel (it is about to launch it, or its program has not connected yet)?
+fn own_panel_open(a: &App) -> bool {
+    a.ticket.is_some() || a.opening.is_some()
+}
+
+/// A shortcut of a panel of the overlay while a panel session is open: the session ends and nothing opens (one panel
+/// at a time). `true` if a session was open. While a Replace runs its panel is hidden and holds the only copy of the text: the
+/// shortcut then only says so, and the session goes on
+fn session_closed_for_own_panel(this: &Shared, what: &str) -> bool {
+    let opening = {
+        let mut a = this.borrow_mut();
+        let (ticket, opening) = (a.ticket.take(), a.opening.take());
+        ticket.is_some() || opening.is_some()
+    };
+    if opening {
+        this.borrow_mut().act_origin = None;
+        return true;
+    }
+    if this.borrow().sessions.replacing() {
+        info!("{what}: refused, a Replace is still running");
+        notice(this, "Replace is still running. Mod+Ctrl+E stops it".into(), NoticeKind::Info);
+        return true;
+    }
+    // a palette whose window is gone and that only waits for the result of a command is no window to close: the shortcut
+    // (the palette's, the text actions' and the diagnosis') ends that session and goes on to open its own panel instead
+    // of closing an invisible one (review of PR 110, finding 2)
+    if this.borrow().sessions.palette_leaving() {
+        info!("{what}: the previous palette only waits for a command, ending it");
+        let (_, effects) = this.borrow_mut().sessions.own_panel_asked();
+        apply_link(this, effects);
+        return false;
+    }
+    let kind = this.borrow().sessions.kind();
+    let (open, effects) = this.borrow_mut().sessions.own_panel_asked();
+    if open {
+        info!("{what}: the {} is open, closing it", if kind == Some(Kind::Actions) { "text actions panel" } else { panel_name(kind) });
+    }
+    apply_link(this, effects);
+    open
+}
+
+fn link_msg(this: &Shared, m: LinkMsg) {
+    if let LinkMsg::CopyDone { id, chars, res: Ok(()) } = &m {
+        if this.borrow().sessions.current().load(std::sync::atomic::Ordering::SeqCst) == *id {
+            let n = crate::ui::panel::plural(*chars, "character", "characters");
+            let what = if this.borrow().sessions.kind() == Some(Kind::Diagnose) { format!("Copied the report ({n})") } else { format!("Copied {n}") };
+            notice(this, what, NoticeKind::Info);
+        }
+    }
+    let (opened, effects) = {
+        let mut a = this.borrow_mut();
+        let a = &mut *a;
+        let locked = session_locked(a);
+        a.sessions.admit(&mut a.ticket, m, locked)
+    };
+    if let Some(id) = opened {
+        let tx = this.borrow().tx.clone();
+        glib::timeout_add_local_once(launch::WAIT, move || {
+            let _ = tx.try_send(Msg::WindowDeadline(id));
+        });
+    }
+    apply_link(this, effects);
+}
+
+/// The effects of the panel session that are not writes on its socket
+fn apply_link(this: &Shared, effects: Vec<crate::ui::panel_link::Effect>) {
+    use crate::ui::panel_link::Effect as E;
     let mut notices = vec![];
+    let mut cancel_voice = false;
+    let mut handover = None;
+    let mut no_output = None;
     {
         let mut a = this.borrow_mut();
         let a = &mut *a;
-        // vor dem ersten Auftrag: der Thread vergleicht ein Greifen mit dieser Nummer (sonst übersprang er ein neues)
-        a.act.set_gen(a.panel.gen());
         for e in effects {
             match e {
-                Effect::Grab { gen, source } => {
-                    // die Frage nur für ihre Quelle (sonst leer); die Kopie überschreibt sich beim Freigeben
-                    let question = if source == TextSource::Question { a.panel.question.clone() } else { String::new() };
-                    a.act.grab(gen, a.panel.target.app_id.clone(), source, SecretText::new(question))
-                }
-                Effect::Chosen => {
-                    if let Some((intent, target_id)) = a.act_origin.take() {
-                        info!("palette: {intent} succeeded in the text actions panel");
-                        a.pal_io.chosen_later(intent, target_id);
-                    }
-                }
-                Effect::Run { gen, run_gen, id, action } => a.act.run(gen, run_gen, id, action),
-                Effect::CancelRun { id } => a.act.cancel(id),
-                Effect::Clear => a.act.clear(),
-                Effect::Copy { gen, id, block } => a.act.copy(gen, id, block),
-                Effect::Replace { text, window } => {
-                    let chars = text.chars().count() as u64;
-                    let id = a.queue.push_replace(text, window);
-                    a.replaces.insert(id, chars);
-                    info!("text actions: replace queued as output job {id} ({chars} chars)");
-                    notices.push((format!("Replacing {}. Mod+Ctrl+E stops", crate::ui::panel::plural(chars, "character", "characters")), NoticeKind::Info));
-                    a.pump_output();
-                }
-                Effect::Show => {
-                    // vor dem Zeigen: der Ausgabe-Thread schreibt ab jetzt nichts mehr (Fokus beim Panel)
+                // while a session is open its window has the focus: dictation output waits, as for the built-in panel
+                E::Output { blocked } => {
                     if let Some(o) = &a.out {
-                        o.set_panel_visible(true);
-                    }
-                    if a.panel_ui.is_none() {
-                        a.panel_ui = Some(PanelUi::new(a.tx.clone(), a.overlay.palette()));
-                    }
-                    if let Some(ui) = a.panel_ui.as_mut() {
-                        ui.show(crate::panel::Source::Actions);
+                        o.set_panel_visible(blocked);
                     }
                 }
-                Effect::Hide => {
-                    if let Some(ui) = a.panel_ui.as_mut() {
-                        ui.hide();
-                    }
-                    // vor einem folgenden `Replace` (gleiche Liste): dessen Auftrag darf schreiben
-                    if let Some(o) = &a.out {
-                        o.set_panel_visible(false);
+                E::Chosen => {
+                    if let Some(Deferred { intent, target_id }) = a.act_origin.take() {
+                        info!("palette: {intent} succeeded in the {} panel", panel_name(a.sessions.kind()));
+                        crate::chosen::later(intent, target_id);
                     }
                 }
-                Effect::Highlight => {
-                    if let Some(ui) = a.panel_ui.as_ref() {
-                        ui.highlight(&a.panel);
+                E::Settings => {
+                    if !open_settings(&a.programs, "actions") {
+                        notices.push(("Cannot open the settings: dictate-settings is not installed".into(), NoticeKind::Error));
                     }
                 }
-                Effect::Render => {
-                    let off = a.logind.as_ref().is_some_and(Logind::off);
-                    if let Some(ui) = a.panel_ui.as_mut() {
-                        ui.set_lock_off(off);
-                        ui.render(&a.panel);
+                E::StartRead { id, pid } => crate::panel_link::start_read(
+                    id,
+                    pid,
+                    a.sessions.start.source,
+                    a.sessions.start.question.clone(),
+                    a.sessions.current(),
+                    a.out.as_ref().map(Output::handle),
+                    a.tx.clone(),
+                ),
+                E::StartCopy { id, text } => crate::panel_link::start_copy(id, text, a.sessions.current(), a.out.as_ref().map(Output::handle), a.tx.clone()),
+                // without the output thread nothing would ever tell the end
+                E::Replace { id, .. } if a.out.is_none() => no_output = Some(id),
+                E::Replace { id, text, window } => notices.push(queue_replace(a, id, text.as_str().to_string(), window)),
+                E::StopReplace { id } => a.stop_replace(id),
+                E::Left { pid } => {
+                    if let Some(c) = a.children.get_mut(&pid) {
+                        c.left = true;
                     }
                 }
-                Effect::Stream => {
-                    if let Some(ui) = a.panel_ui.as_mut() {
-                        ui.stream(&a.panel);
-                    }
-                }
-                Effect::Scroll(s) => {
-                    if let Some(ui) = a.panel_ui.as_ref() {
-                        ui.scroll(s);
-                    }
-                }
-                Effect::Notice(t) => notices.push((t, NoticeKind::Info)),
-                Effect::Settings(page) => {
-                    open_settings(a.pal_io.programs(), page);
-                }
+                // the palette's panel on `ui.sock` (block 10c-1)
+                E::StartShown { id, pid } => crate::panel_link::start_shown(id, pid, a.tx.clone()),
+                E::Notice { text, error } => notices.push((text.as_str().to_string(), if error { NoticeKind::Error } else { NoticeKind::Info })),
+                E::VoiceCancel => cancel_voice = true,
+                E::Handoff(h) => handover = Some(h),
+                // written by `Sessions` itself
+                E::Reply { .. } | E::Refuse { .. } | E::Close { .. } | E::End { .. } | E::Replaced { .. } => {}
             }
         }
-        a.act.set_gen(a.panel.gen());
-        if !a.panel.is_open() {
-            a.act_origin = None;
-        }
     }
-    schedule_panel(this);
+    if let Some(id) = no_output {
+        let (_, effects) = this.borrow_mut().sessions.replace_done(id, Outcome::Nothing, "the text output is not available".into());
+        apply_link(this, effects);
+    }
+    if !this.borrow().sessions.is_open() && !own_panel_open(&this.borrow()) {
+        this.borrow_mut().act_origin = None;
+    }
+    diagnosis_ended(this);
+    if cancel_voice {
+        cancel_palette_voice(this);
+    }
     for (t, k) in notices {
         notice(this, t, k);
     }
+    // after the end of the palette session (the automaton ended it in the step that made this effect)
+    if let Some(h) = handover {
+        pal_handoff(this, h);
+    }
 }
 
-/// Zeitgeber auf `Panel::next_deadline` (Wartezustand zeigen, Leerlauf)
-fn schedule_panel(this: &Shared) {
+/// Keeps `diagnosing` in step with the open session, whatever ended or began it. When a session of the diagnosis is over, the
+/// overlay deletes the report as well: the panel does it itself, but one that was killed or crashed cannot
+fn diagnosis_ended(this: &Shared) {
     let mut a = this.borrow_mut();
-    if let Some(id) = a.panel_timer.take() {
-        id.remove();
+    let open = a.sessions.kind() == Some(Kind::Diagnose);
+    let was = std::mem::replace(&mut a.diagnosing, open);
+    if was && !open {
+        a.clearer.clear();
+    } else if open && !was {
+        // a late repetition for an earlier panel must not delete what this one collects; its own end clears again
+        a.clearer.stop();
     }
-    let Some(at) = a.panel.next_deadline() else { return };
-    let weak = Rc::downgrade(this);
-    let wait = at.saturating_duration_since(Instant::now());
-    a.panel_timer = Some(glib::timeout_add_local_once(wait, move || {
-        let Some(this) = weak.upgrade() else { return };
-        // abgelaufen: nur vergessen (ein `remove` darauf wäre ein Fehler)
-        this.borrow_mut().panel_timer = None;
-        let effects = this.borrow_mut().panel.tick(Instant::now());
-        apply_panel(&this, effects);
-    }));
 }
 
 /// Einstellungsfenster auf einer Seite: über niri (`Spawn` mit argv, keine Shell) wie aus der Palette, nie als
@@ -1431,7 +1572,7 @@ fn schedule_panel(this: &Shared) {
 /// weder Modelle laden noch einen Browser öffnen (docs/systemd-hardening.md). Die Anfrage an niri läuft in einem eigenen
 /// Thread (der Hauptthread wartet nie auf niri); niri meldet einen Startfehler nicht (`niri::spawn_at`)
 fn open_settings(programs: &Programs, page: &'static str) -> bool {
-    let Some(launch) = pal_exec::settings_launch(programs, Some(page)) else {
+    let Some(launch) = settings_launch(programs, Some(page)) else {
         warn!("cannot start dictate-settings: not in PATH");
         return false;
     };
@@ -1445,519 +1586,340 @@ fn open_settings(programs: &Programs, page: &'static str) -> bool {
 
 // --- Diagnose -------------------------------------------------------------------------------------------------
 
-/// Zwischenzeile oder Antwort des Daemons an den Automaten; der gelesene Wert wird danach überschrieben (`Wiped`)
-fn diag_msg(this: &Shared, m: DiagMsg) {
-    let now = Instant::now();
-    let effects = {
-        let mut a = this.borrow_mut();
-        match m {
-            DiagMsg::Progress { gen, seq, mut line } => a.diag.progress_line(gen, seq, line.value_mut()),
-            DiagMsg::Reply { gen, seq, res } => match res {
-                Ok(mut v) => a.diag.reply(gen, seq, Ok(v.value_mut()), now),
-                Err(e) => a.diag.reply(gen, seq, Err(e), now),
-            },
-        }
-    };
-    apply_diag(this, effects);
-}
-
-/// Folgen des Diagnose-Automaten ausführen, dann den Zeitgeber neu stellen
-fn apply_diag(this: &Shared, effects: Vec<diag_panel::Effect>) {
-    use diag_panel::Effect as E;
-    let mut notices = vec![];
-    {
-        let mut a = this.borrow_mut();
-        let a = &mut *a;
-        // vor dem ersten Auftrag: der Thread vergleicht jeden Aufruf mit dieser Nummer
-        a.diag_io.set_gen(a.diag.gen());
-        for e in effects {
-            match e {
-                E::Call { gen, seq, call } => a.diag_io.call(gen, seq, call),
-                E::Hangup { seq } => a.diag_io.hangup(seq),
-                E::Notice(t) => notices.push((t, NoticeKind::Info)),
-                E::Show => {
-                    // vor dem Zeigen: der Ausgabe-Thread schreibt ab jetzt nichts mehr (Fokus beim Panel)
-                    if let Some(o) = &a.out {
-                        o.set_panel_visible(true);
-                    }
-                    if a.panel_ui.is_none() {
-                        a.panel_ui = Some(PanelUi::new(a.tx.clone(), a.overlay.palette()));
-                    }
-                    if let Some(ui) = a.panel_ui.as_mut() {
-                        ui.show(crate::panel::Source::Diagnose);
-                    }
-                }
-                E::Hide => {
-                    if let Some(ui) = a.panel_ui.as_mut() {
-                        ui.hide();
-                    }
-                    if let Some(o) = &a.out {
-                        o.set_panel_visible(false);
-                    }
-                }
-                E::Highlight => {
-                    if let Some(ui) = a.panel_ui.as_ref() {
-                        ui.highlight_active(a.diag.active.as_deref());
-                    }
-                }
-                E::Scroll(s) => {
-                    if let Some(ui) = a.panel_ui.as_ref() {
-                        ui.scroll(s);
-                    }
-                }
-                E::Render => {
-                    let off = a.logind.as_ref().is_some_and(Logind::off);
-                    if let Some(ui) = a.panel_ui.as_mut() {
-                        ui.set_lock_off(off);
-                        ui.render_diag(&mut a.diag);
-                    }
-                }
-                E::Field(on) => {
-                    if let Some(ui) = a.panel_ui.as_ref() {
-                        ui.field_focus(on);
-                    }
-                }
-                E::Chosen => {
-                    if let Some((intent, target_id)) = a.diag_origin.take() {
-                        info!("palette: {intent} succeeded in the diagnosis panel");
-                        a.pal_io.chosen_later(intent, target_id);
-                    }
-                }
-            }
-        }
-        a.diag_io.set_gen(a.diag.gen());
-        if !a.diag.is_open() {
-            a.diag_origin = None;
-        }
-    }
-    schedule_diag(this);
-    for (t, k) in notices {
-        notice(this, t, k);
-    }
-}
-
-/// Mod+Shift+I (`dictate-ui diagnose`): offene Diagnose schließt; ein offenes (oder sich öffnendes) Panel der
-/// Textaktionen schließt nur (wie unter Awesome); zu: öffnen, außer die Sitzung ist gesperrt
+/// Mod+Shift+I (`dictate-diagnose open` → `dictate-ui diagnose`): an open diagnosis closes (its session ends, like those of the
+/// other panels), any other open panel closes only (one panel at a time); else the overlay launches the panel of the diagnosis
+/// (`dictate-diagnose open --from-overlay`, `kind = "diagnose"` on `ui.sock`), unless the session is locked
 fn diagnose_key(this: &Shared) {
-    let now = Instant::now();
-    let mut refused = false;
-    let (pe, de) = {
-        let mut a = this.borrow_mut();
-        if a.diag.is_open() {
-            (vec![], a.diag.close())
-        } else if a.panel.is_open() {
-            info!("diagnose: the text actions panel is open, closing it");
-            (a.panel.close(), vec![])
-        } else if a.cmdpal.is_open() {
-            info!("diagnose: the command palette is open, closing it");
-            let pe = a.cmdpal.close();
-            drop(a);
-            apply_pal(this, pe);
-            return;
-        } else if a.opening.is_some() {
-            a.open_cancelled = true;
-            (vec![], vec![])
-        } else if session_locked(&a) {
-            info!("diagnose: session is locked, not opening");
-            refused = true;
-            (vec![], vec![])
-        } else {
-            info!("diagnose: opening");
-            if a.boot.end() {
-                info!("boot hint: ended (diagnosis opened)");
-            }
-            (vec![], a.diag.toggle(now))
-        }
-    };
-    apply_panel(this, pe);
-    apply_diag(this, de);
-    if refused {
-        notice(this, "Diagnose: the session is locked".into(), NoticeKind::Info);
+    if session_closed_for_own_panel(this, "diagnose") {
+        return;
     }
-}
-
-/// Eingaben des Fensters, solange die Diagnose offen ist
-fn diag_ev(this: &Shared, ev: UiEv) {
-    let now = Instant::now();
-    let effects = {
-        let mut a = this.borrow_mut();
-        let a = &mut *a;
-        match ev {
-            UiEv::Key { name, mods, down: true } => a.diag.key_press(&name, mods, now),
-            UiEv::Key { name, down: false, .. } => {
-                a.diag.key_release(&name, now);
-                vec![]
-            }
-            // Kennungen nennen nur Indizes (`unit:3`, `ev:1:2`, `sec:S4`)
-            UiEv::Activate(id) => {
-                debug!("diagnose: click {id}");
-                a.diag.activate(&id, now)
-            }
-            UiEv::Hover(id) => a.diag.hover(id.as_deref()),
-            UiEv::FocusLost => {
-                info!("diagnose: panel lost the focus");
-                a.diag.focus_lost()
-            }
-            UiEv::CloseRequest => a.diag.close(),
-            UiEv::FieldText(t) => {
-                debug!("diagnose: field text ({} bytes)", t.as_str().len());
-                a.diag.field_text(t.as_str().to_string(), now)
-            }
-            UiEv::FieldFocus => a.diag.field_focused(now),
-            UiEv::PalChanged | UiEv::Vanished(_) => vec![],
-            UiEv::Tick => {
-                if let Some(ui) = a.panel_ui.as_mut() {
-                    ui.update_diag_secs(&a.diag);
-                    ui.fit_pending();
-                }
-                vec![]
-            }
-        }
-    };
-    apply_diag(this, effects);
-}
-
-/// Zeitgeber auf `DiagPanel::next_deadline` (Laden zeigen, Leerlauf)
-fn schedule_diag(this: &Shared) {
-    let mut a = this.borrow_mut();
-    if let Some(id) = a.diag_timer.take() {
-        id.remove();
+    if session_locked(&this.borrow()) {
+        info!("diagnose: session is locked, not opening");
+        notice(this, "Diagnosis: the session is locked".into(), NoticeKind::Info);
+        return;
     }
-    let Some(at) = a.diag.next_deadline() else { return };
-    let weak = Rc::downgrade(this);
-    let wait = at.saturating_duration_since(Instant::now());
-    a.diag_timer = Some(glib::timeout_add_local_once(wait, move || {
-        let Some(this) = weak.upgrade() else { return };
-        // abgelaufen: nur vergessen (ein `remove` darauf wäre ein Fehler)
-        this.borrow_mut().diag_timer = None;
-        let effects = this.borrow_mut().diag.tick(Instant::now());
-        apply_diag(&this, effects);
-    }));
+    open_diagnosis(this, serde_json::json!({}));
 }
 
-// --- Befehlspalette -------------------------------------------------------------------------------------------
+/// Launches the panel of the diagnosis; `meta`: the preset of a handoff (search terms, never logged). The boot hint has done
+/// its work then
+fn open_diagnosis(this: &Shared, meta: serde_json::Value) {
+    info!("diagnose: opening");
+    if this.borrow_mut().boot.end() {
+        info!("boot hint: ended (diagnosis opened)");
+    }
+    start_panel(this, Start { kind: Kind::Diagnose, meta: meta.into(), ..Start::default() });
+}
 
-/// Mod+Alt+Space (`dictate-ui palette`): offene Palette schließt; ein anderes offenes (oder sich öffnendes) Panel
-/// schließt nur (ein Panel zur Zeit); zu: Fokus und Kontext im Hilfsthread holen, dann öffnen, außer die Sitzung ist
-/// gesperrt
+// --- Befehlspalette ---------------------------------------------------------------------------------------------
+
+/// Mod+Alt+Space (`dictate-palette open` → `dictate-ui palette`): an open palette closes (its session ends, like the text
+/// actions' one); another open panel closes only (one panel at a time); else the overlay launches the palette's panel
+/// (`dictate-palette open --from-overlay`, `kind = "palette"` on `ui.sock`), unless the session is locked. The panel
+/// captures the focus and the context itself, before its window is mapped
 fn palette_key(this: &Shared) {
-    let mut refused = false;
-    let (pe, de, ce) = {
-        let mut a = this.borrow_mut();
-        if a.cmdpal.is_open() {
-            (vec![], vec![], a.cmdpal.close())
-        } else if a.diag.is_open() {
-            info!("palette: the diagnosis is open, closing it");
-            (vec![], a.diag.close(), vec![])
-        } else if a.panel.is_open() {
-            info!("palette: the text actions panel is open, closing it");
-            (a.panel.close(), vec![], vec![])
-        } else if a.opening.is_some() {
-            // ein weiteres Kürzel, bevor das Panel offen ist: keins öffnen
-            a.open_cancelled = true;
-            (vec![], vec![], vec![])
-        } else if session_locked(&a) {
-            info!("palette: session is locked, not opening");
-            refused = true;
-            (vec![], vec![], vec![])
-        } else {
-            a.opening = Some(Opening::Palette);
-            a.open_cancelled = false;
-            a.pal_io.open();
-            (vec![], vec![], vec![])
-        }
-    };
-    apply_panel(this, pe);
-    apply_diag(this, de);
-    apply_pal(this, ce);
-    if refused {
+    if session_closed_for_own_panel(this, "palette") {
+        return;
+    }
+    if session_locked(&this.borrow()) {
+        info!("palette: session is locked, not opening");
         notice(this, "Command palette: the session is locked".into(), NoticeKind::Info);
+        return;
     }
+    start_panel(this, Start { kind: Kind::Palette, ..Start::default() });
 }
 
-/// Nachrichten aus `pal.rs`: Öffnen, Antworten des Daemons (danach überschrieben, `Wiped`), Ergebnis der Ausführung
-fn pal_msg(this: &Shared, m: PalMsg) {
-    let now = Instant::now();
-    let mut note = None;
-    let mut handoff = None;
-    let effects = {
-        let mut a = this.borrow_mut();
-        match m {
-            PalMsg::Opened { prior_focus, context } => {
-                // nur das eigene Öffnen verbrauchen; eine Sperre oder ein anderes Kürzel dazwischen: der Kontext fällt
-                // ungenutzt (`SecretText` überschreibt ihn)
-                let mine = a.opening == Some(Opening::Palette);
-                if mine {
-                    a.opening = None;
-                }
-                let go = mine && !std::mem::take(&mut a.open_cancelled) && !session_locked(&a) && !a.diag.is_open() && !a.panel.is_open();
-                if go && !a.cmdpal.is_open() {
-                    info!(
-                        "palette: opening (window {}, context {})",
-                        if prior_focus.is_some() { "known" } else { "unknown" },
-                        if context.is_some() { "known" } else { "missing" }
-                    );
-                    a.pal_focus = prior_focus.as_ref().map(|f| f.0);
-                    a.pal_app = prior_focus.and_then(|f| f.1);
-                    a.pal_ctx = context;
-                    a.cmdpal.open(now)
-                } else {
-                    vec![]
-                }
-            }
-            PalMsg::Reply { lane, gen, seq, res } => match (lane, res) {
-                (Lane::Resolve, Ok(mut v)) => a.cmdpal.resolve_reply(gen, seq, Ok(&*v.value_mut()), now),
-                (Lane::Resolve, Err(e)) => a.cmdpal.resolve_reply(gen, seq, Err(e), now),
-                (Lane::Ask, Ok(mut v)) => a.cmdpal.ask_reply(gen, seq, Ok(&*v.value_mut()), now),
-                (Lane::Ask, Err(e)) => a.cmdpal.ask_reply(gen, seq, Err(e), now),
-            },
-            // niri nahm an: ein Abgang schließt jetzt (Entscheidung 17), sonst nichts
-            PalMsg::Accepted { run } => a.cmdpal.ran(run),
-            PalMsg::Executed { run, intent, outcome, origin } => {
-                // ins Log nur Absicht und Art (die Meldung kann Namen tragen)
-                info!("palette: {intent} {}", outcome.kind());
-                note = match outcome {
-                    Outcome::Done(None) => None,
-                    Outcome::Done(Some(n)) => Some((n.to_string(), NoticeKind::Info)),
-                    Outcome::Failed(m) => Some((format!("Command palette: {m}"), NoticeKind::Error)),
-                    Outcome::Handoff(h) => {
-                        handoff = origin.map(|o| (intent, h, o));
-                        None
-                    }
-                };
-                // ein Abgang, dessen Annahme nicht kam (Fehler): jetzt schließen
-                a.cmdpal.ran(run)
-            }
-        }
-    };
-    apply_pal(this, effects);
-    if let Some((intent, h, origin)) = handoff {
-        pal_handoff(this, intent, h, origin);
-    }
-    if let Some((t, k)) = note {
-        notice(this, t, k);
-    }
-}
-
-/// Übergabe aus der Palette (`ask`, `text_action`, `explain_clipboard`, `diagnose`): öffnet im selben Fenster die
-/// passende Quelle des Panels der Textaktionen bzw. die Diagnose mit Vorbelegung (PLAN-wayland.md 6g, „Weiter an die
-/// anderen Panels“). Die Palette ist da schon zu; dieselben Sperren wie beim Kürzel (Sperre, ein anderes Öffnen oder
-/// Panel dazwischen): dann verfällt die Übergabe ohne `pal_chosen`. Frage, Suchbegriffe und Ziel-ID nie loggen
-fn pal_handoff(this: &Shared, intent: &'static str, h: Handoff, origin: Origin) {
-    let now = Instant::now();
+/// Übergabe aus der Palette (`ask`, `text_action`, `explain_clipboard`, `diagnose`): öffnet die passende Quelle des Panels
+/// der Textaktionen bzw. die Diagnose mit Vorbelegung. Die Sitzung der Palette ist da schon zu (der Automat beendete sie im
+/// selben Schritt); dieselben Sperren wie beim Kürzel (Sperre, ein anderes Panel dazwischen): dann verfällt die Übergabe
+/// ohne `pal_chosen`. Frage, Suchbegriffe und Ziel-ID nie loggen; sie sind `SecretText` und werden auch beim frühen
+/// Rückweg überschrieben (Durchsicht von 10c-1, N3)
+fn pal_handoff(this: &Shared, h: crate::ui::panel_link::Handover) {
+    let crate::ui::panel_link::Handover { handoff, intent, window, app, target_id } = h;
     let pe = {
         let mut a = this.borrow_mut();
-        if session_locked(&a) || a.opening.is_some() || a.panel.is_open() || a.diag.is_open() || a.cmdpal.is_open() {
+        if session_locked(&a) || own_panel_open(&a) || a.sessions.is_open() {
             info!("palette: {intent} not handed over (lock, shortcut or another panel came first)");
             return;
         }
-        let Origin { window, app_id, target_id } = origin;
-        let target = crate::ui::panel::Target { window, app_id };
-        let (source, preselect, question) = match h {
+        let (source, preselect, question) = match handoff {
             Handoff::Ask { question } => (TextSource::Question, None, Some(question)),
             Handoff::TextAction { action } => (TextSource::Selection, Some(action), None),
             Handoff::ExplainClipboard => (TextSource::Clipboard, None, None),
             Handoff::Diagnose { profile, unit, container } => {
                 info!("palette: {intent} handed over to the diagnosis panel");
-                if a.boot.end() {
-                    info!("boot hint: ended (diagnosis opened)");
-                }
-                a.diag_origin = Some((intent, target_id));
-                let preset = diag_panel::preset_of(profile, unit.as_deref(), container.as_deref());
-                let de = a.diag.open_from_palette(preset, now);
+                a.act_origin = Some(Deferred { intent, target_id });
                 drop(a);
-                apply_diag(this, de);
+                let term = |t: &Option<SecretText>| t.as_ref().map(|t| t.as_str().to_string());
+                open_diagnosis(this, serde_json::json!({"handoff": true, "profile": profile, "unit": term(&unit), "container": term(&container)}));
                 return;
             }
         };
         info!("palette: {intent} handed over to the text actions panel ({})", source.as_str());
-        a.act_origin = Some((intent, target_id));
-        a.panel.open_with(source, preselect, question, target, now)
+        a.act_origin = Some(Deferred { intent, target_id });
+        Start {
+            kind: Kind::Actions,
+            source,
+            question: question.unwrap_or_default(),
+            meta: serde_json::json!({"handoff":true,"window":window,"app":app,"preselect":preselect}).into(),
+        }
     };
-    apply_panel(this, pe);
+    start_panel(this, pe);
 }
 
-/// Nimmt die Palette eine Aufnahme an? Offen und nicht im Abgang (Entscheidung 17: das unsichtbare Panel nimmt keine)
+/// Nimmt die Palette eine Aufnahme an? Eine Sitzung des Palette-Panels auf `ui.sock` ist offen, ihr Fenster ist geprüft
+/// (`shown`) und es geht nicht (Abgang, Fokusverlust, `leaving`)
 fn pal_takes_voice(a: &App) -> bool {
-    a.cmdpal.is_open() && !a.cmdpal.leaving()
+    a.sessions.takes_voice()
 }
 
-/// Folgen des Automaten der Palette ausführen, dann den Zeitgeber neu stellen
-fn apply_pal(this: &Shared, effects: Vec<cmdpal::Effect>) {
-    use cmdpal::Effect as E;
-    let mut cancel_voice = false;
-    {
+/// Gab es eine Aufnahme der Palette (des eingebauten Panels oder eines Palette-Panels auf `ui.sock`), `cancel` (nach dem
+/// `start` der Reihe nach) und das Halten beenden; ihr `final` wird verworfen
+fn cancel_palette_voice(this: &Shared) {
+    let outs = {
         let mut a = this.borrow_mut();
-        let a = &mut *a;
-        // vor dem ersten Auftrag: die Bahnen vergleichen jeden Auftrag mit dieser Nummer (`open` zählt sie hoch und
-        // fragt in derselben Liste)
-        a.pal_io.set_gen(a.cmdpal.gen());
-        for e in effects {
-            match e {
-                E::Show => {
-                    // vor dem Zeigen: der Ausgabe-Thread schreibt ab jetzt nichts mehr (Fokus beim Panel)
-                    if let Some(o) = &a.out {
-                        o.set_panel_visible(true);
-                    }
-                    if a.panel_ui.is_none() {
-                        a.panel_ui = Some(PanelUi::new(a.tx.clone(), a.overlay.palette()));
-                    }
-                    if let Some(ui) = a.panel_ui.as_mut() {
-                        ui.show(crate::panel::Source::Palette);
-                    }
-                }
-                E::Hide => {
-                    if let Some(ui) = a.panel_ui.as_mut() {
-                        ui.hide();
-                    }
-                    if let Some(o) = &a.out {
-                        o.set_panel_visible(false);
-                    }
-                    // Kontext (Fenstertitel) überschreiben; der Fokus bleibt für ein folgendes `Execute`
-                    a.pal_ctx = None;
-                    // auch eine beanspruchte, noch nicht begonnene Aufnahme (der Automat kennt sie noch nicht)
-                    cancel_voice = true;
-                }
-                E::Render => {
-                    let off = a.logind.as_ref().is_some_and(Logind::off);
-                    if let Some(ui) = a.panel_ui.as_mut() {
-                        ui.set_lock_off(off);
-                        ui.render_pal(&a.cmdpal, Instant::now());
-                    }
-                }
-                E::Highlight => {
-                    if let Some(ui) = a.panel_ui.as_ref() {
-                        ui.highlight_pal(&a.cmdpal);
-                    }
-                }
-                E::VoiceText => {
-                    if let Some(ui) = a.panel_ui.as_ref() {
-                        ui.pal_voice_text(&a.cmdpal);
-                    }
-                }
-                E::SetInput(mut t) => {
-                    if let Some(ui) = a.panel_ui.as_ref() {
-                        ui.set_pal_text(&t);
-                    }
-                    wipe(&mut t);
-                }
-                E::Resolve { gen, seq, input } => a.pal_io.request(Lane::Resolve, gen, seq, input, a.pal_ctx.clone()),
-                E::Ask { gen, seq, input } => a.pal_io.request(Lane::Ask, gen, seq, input, a.pal_ctx.clone()),
-                E::Hangup { lane, seq } => a.pal_io.hangup(lane, seq),
-                E::Execute { cand, confirmed, prefs, via, run, late } => {
-                    info!(
-                        "palette: run {} ({}{}{})",
-                        cand.intent.name(),
-                        if via == cmdpal::Via::Key { "key" } else { "mouse" },
-                        if confirmed { ", confirmed" } else { "" },
-                        if late { ", panel not repainted in time" } else { "" }
-                    );
-                    let ctx = ExecCtx { prior_focus: a.pal_focus, prefs, confirmed };
-                    a.pal_io.execute(run, *cand, ctx, a.pal_app.clone());
-                }
-                // Abgang (Entscheidung 17): Panel durchsichtig, die Hülle meldet `UiEv::Vanished`
-                E::Vanish { gen } => {
-                    if let Some(ui) = a.panel_ui.as_mut() {
-                        ui.vanish(gen);
-                    }
-                }
-                // Esc während der Aufnahme oder Schließen: abbrechen wie Mod+Ctrl+E, aber ohne die Ausgabe zu leeren
-                E::VoiceCancel => cancel_voice = true,
-            }
-        }
-        a.pal_io.set_gen(a.cmdpal.gen());
-        if !a.cmdpal.is_open() {
-            a.pal_focus = None;
-            a.pal_app = None;
-        }
-    }
-    // erst nach dem Block (`apply` leiht selbst): gab es eine Aufnahme der Palette, `cancel` (nach dem `start` der
-    // Reihe nach) und das Halten beenden; ihr `final` wird verworfen
-    if cancel_voice {
-        let outs = {
-            let mut a = this.borrow_mut();
-            if a.voice.cancel() {
-                info!("palette: recording cancelled");
-                a.hold.cancel()
-            } else {
-                vec![]
-            }
-        };
-        apply(this, outs);
-        render(this);
-    }
-    schedule_pal(this);
-}
-
-/// Eingaben des Fensters, solange die Palette offen ist
-fn pal_ev(this: &Shared, ev: UiEv) {
-    let now = Instant::now();
-    let effects = {
-        let mut a = this.borrow_mut();
-        let a = &mut *a;
-        match ev {
-            UiEv::Key { name, mods, down: true } => a.cmdpal.key_press(&name, mods, now),
-            UiEv::Key { name, down: false, .. } => {
-                a.cmdpal.key_release(&name, now);
-                vec![]
-            }
-            // Kennungen nennen nur Indizes (`row:3`)
-            UiEv::Activate(id) => {
-                debug!("palette: click {id}");
-                a.cmdpal.activate(&id, now)
-            }
-            UiEv::Hover(id) => a.cmdpal.hover(id.as_deref()),
-            UiEv::FocusLost => {
-                info!("palette: panel lost the focus, closing");
-                a.cmdpal.focus_lost()
-            }
-            UiEv::CloseRequest => a.cmdpal.close(),
-            UiEv::Vanished(gen) => a.cmdpal.vanished(gen, now),
-            UiEv::PalChanged => match a.panel_ui.as_ref() {
-                // erst hier lesen: ein `SetInput` davor ist schon in der Zeile
-                Some(ui) => {
-                    let mut text = ui.pal_entry.text().to_string();
-                    let out = a.cmdpal.text_changed(&text, now);
-                    wipe(&mut text);
-                    out
-                }
-                None => vec![],
-            },
-            UiEv::FieldText(_) | UiEv::FieldFocus => vec![],
-            UiEv::Tick => {
-                if let Some(ui) = a.panel_ui.as_mut() {
-                    ui.update_pal_secs(&a.cmdpal, now);
-                    ui.fit_pending();
-                }
-                vec![]
-            }
+        if a.voice.cancel() {
+            info!("palette: recording cancelled");
+            a.hold.cancel()
+        } else {
+            vec![]
         }
     };
-    apply_pal(this, effects);
-}
-
-/// Zeitgeber auf `CmdPal::next_deadline` (Leerlauf)
-fn schedule_pal(this: &Shared) {
-    let mut a = this.borrow_mut();
-    if let Some(id) = a.pal_timer.take() {
-        id.remove();
-    }
-    let Some(at) = a.cmdpal.next_deadline() else { return };
-    let weak = Rc::downgrade(this);
-    let wait = at.saturating_duration_since(Instant::now());
-    a.pal_timer = Some(glib::timeout_add_local_once(wait, move || {
-        let Some(this) = weak.upgrade() else { return };
-        // abgelaufen: nur vergessen (ein `remove` darauf wäre ein Fehler)
-        this.borrow_mut().pal_timer = None;
-        let effects = this.borrow_mut().cmdpal.tick(Instant::now());
-        apply_pal(&this, effects);
-    }));
+    apply(this, outs);
+    render(this);
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{format_error_notice, format_model_missing_notice};
+    use super::{format_error_notice, format_model_missing_notice, Gate, Kind};
+    use crate::protocol::State;
     use crate::protocol::{BACKGROUND_LOAD_ERROR_PREFIX, GLOBAL_LOAD_PROFILE_ACTIVE_PREFIX, OPENING_MODEL_SETTINGS};
+
+    /// The body of `fn name` of this file (up to the next function at the left margin)
+    fn body(name: &str) -> String {
+        let src = include_str!("app.rs");
+        let src = &src[..src.find("#[cfg(test)]\nmod tests {").expect("tests module")];
+        let start = src.find(&format!("\nfn {name}(")).unwrap_or_else(|| panic!("fn {name}"));
+        let rest = &src[start + 1..];
+        rest[..rest[1..].find("\n}\n").map_or(rest.len(), |e| e + 3)].to_string()
+    }
+
+    /// Review of block 9c-2b-1, S5: the wiring of the panel session in `app.rs` needs a GTK main thread, so a test cannot
+    /// run it; the places that end a session or feed it are checked in the source, as `sources_stay_apart` does. The
+    /// behaviour of the automaton behind them is tested in `ui::panel_link` and `panel_link/tests.rs`
+    #[test]
+    fn the_panel_session_is_wired_into_the_lock_the_shortcuts_and_the_effects() {
+        // the lock ends the session and carries out what that means (hang up, free the text output)
+        let locked = body("locked");
+        let at = locked.find("sessions.lock()").expect("the lock ends the session");
+        assert!(locked[at..].contains("apply_link(this, effects)"), "the effects of the lock are carried out");
+        // the shortcut of another panel ends it (one panel at a time)
+        assert!(body("session_closed_for_own_panel").contains("sessions.own_panel_asked()"));
+        // the log names the panel of the session that is closed (a palette is no text actions panel)
+        assert!(body("session_closed_for_own_panel").contains("panel_name(kind)"));
+        // `panel_open` is admitted against the launch ticket with the state of the lock
+        let msg = body("link_msg");
+        assert!(msg.contains("session_locked(a)") && msg.contains("sessions.admit(&mut a.ticket, m, locked)") && msg.contains("WindowDeadline(id)"));
+        // read and copy run with the session of the automaton, the text output of the overlay and the way back
+        let apply = body("apply_link");
+        assert!(
+            apply.contains("start_read(")
+                && apply.contains("a.sessions.start.source")
+                && apply.contains("a.sessions.start.question.clone()")
+                && !apply.contains("std::mem::take(&mut a.sessions.start.question)")
+        );
+        assert!(apply.contains("start_copy(id, text, a.sessions.current(), a.out.as_ref().map(Output::handle), a.tx.clone())"));
+        assert!(apply.contains("set_panel_visible(blocked)") && apply.contains("queue_replace(a, id, text.as_str().to_string(), window)"));
+        // Review of PR #104, N1: the 10-second ticket timeout reports a timeout, not a missing install
+        let start = body("launch_panel");
+        assert!(start.contains("Msg::TicketExpired(pid)") && !start.contains("Msg::ChildExited(pid)"));
+        let dispatch = body("handle_msg");
+        // block 10c-1: the notices name the panel of the ticket (text actions or command palette), each with its own text
+        assert!(dispatch.contains("Msg::TicketExpired(pid)") && dispatch.contains("did not start in time"));
+        assert!(dispatch.contains("ended before it opened"));
+        // review of PR 110: the window deadline names the panel of the session, not always the text actions
+        assert!(dispatch.contains("Cannot verify the {name} window") && !dispatch.contains("Cannot verify the text actions window"));
+        assert!(dispatch.contains("panel_name(a.ticket.as_ref().map(|t| t.start.kind))"));
+        assert_eq!(
+            (super::panel_name(Some(Kind::Actions)), super::panel_name(Some(Kind::Palette)), super::panel_name(None)),
+            ("text actions", "command palette", "text actions")
+        );
+        assert_eq!(super::panel_name(Some(Kind::Diagnose)), "diagnosis");
+        assert_eq!(super::capital("command palette"), "Command palette");
+        // block 11b: whatever ends a session of the diagnosis, the overlay deletes the report too; the lock always does, and
+        // so do the start and the end of the overlay
+        assert!(apply.contains("diagnosis_ended(this)") && body("diagnosis_ended").contains("a.clearer.clear()"));
+        assert!(body("diagnosis_ended").contains("a.clearer.stop()"));
+        assert!(body("locked").contains("a.clearer.clear()"));
+        let run = include_str!("app.rs");
+        let run = &run[run.find("\npub fn run(").unwrap()..run.find("\nfn handle").unwrap()];
+        assert!(run.contains("clearer.clear()") && run.contains("clearer.at_exit("));
+        // the diagnosis opens like the other panels: with a ticket, refused while locked
+        let key = body("diagnose_key");
+        assert!(key.find("session_locked(").unwrap() < key.find("open_diagnosis(").unwrap());
+        assert!(body("open_diagnosis").contains("start_panel(this, Start { kind: Kind::Diagnose"));
+        assert!(!dispatch.contains("Install dictate-actions"));
+        // block 10c-1: the effects of the palette's session, and a handoff from it records `pal_chosen` straight at `dictate-palette`
+        for effect in [
+            "E::StartShown { id, pid } => crate::panel_link::start_shown(id, pid, a.tx.clone())",
+            "E::VoiceCancel => cancel_voice = true",
+            "E::Handoff(h) => handover = Some(h)",
+        ] {
+            assert!(apply.contains(effect), "{effect}");
+        }
+        // the handoff comes with the intent and the target id (`Handover`, wiped on every way out) and records `pal_chosen` later
+        assert!(apply.contains("crate::chosen::later(intent, target_id)"));
+        assert!(apply.contains("cancel_palette_voice(this)"));
+        assert!(body("pal_handoff").contains("Handover { handoff, intent, window, app, target_id } = h"));
+        // the shortcut starts the palette's panel with the ticket, like the text actions' one
+        let key = body("palette_key");
+        assert!(key.contains("session_closed_for_own_panel(this, \"palette\")") && key.contains("Kind::Palette"));
+        // all three shortcuts (Mod+Alt+Space, Mod+I, Mod+Shift+I) share it
+        assert!(body("session_closed_for_own_panel").contains("sessions.palette_leaving()"), "an invisible palette is no window to close");
+        // a running Replace keeps its panel, whatever shortcut comes: the check stands before everything that ends a session
+        let shortcut = body("session_closed_for_own_panel");
+        assert!(shortcut.find("sessions.replacing()").unwrap() < shortcut.find("sessions.own_panel_asked()").unwrap());
+        let src = include_str!("app.rs");
+        for what in ["\"text actions\"", "\"diagnose\"", "\"palette\""] {
+            assert!(src.contains(&format!("session_closed_for_own_panel(this, {what})")), "{what}");
+        }
+        assert!(body("pal_takes_voice").contains("a.sessions.takes_voice()"));
+        assert!(body("launch_panel").contains("complete_meta(&mut start,"));
+        // review of 10c-1, N1: no recording starts for a palette whose window is not verified; it says so
+        // review of PR 110, finding 3: the decision is made before the hold state changes and a stop goes out as `stop`;
+        // no time window or event decides whether an earlier start is done
+        let dispatch = body("handle_msg");
+        // the whole decision is one function; the dispatch applies its effects whatever it says to the user: no `return`
+        // between the notice and `apply` (review of PR 110, third round, L1: that `return` was the original bug)
+        let call = dispatch.find("recording_shortcut(").expect("the decision is made by `recording_shortcut`");
+        assert!(call < dispatch.find("Command palette is not ready yet").unwrap());
+        let notice_at = dispatch.find("Command palette is not ready yet").unwrap();
+        let apply_at = notice_at + dispatch[notice_at..].find("apply(this, outs)").expect("the effects are applied after the notice");
+        assert!(!dispatch[notice_at..apply_at].contains("return"), "nothing may return between the notice and the effects");
+        assert!(!dispatch.contains("a.hold.press(") && !dispatch.contains("a.hold.toggle()"), "the hold state changes only in the decision");
+        assert!(!body("apply").contains("palette_pending"), "apply decides nothing about the palette");
+        assert!(body("palette_not_ready").contains("sessions.palette_pending()") && body("palette_not_ready").contains("Kind::Palette"));
+        let src_all = include_str!("app.rs");
+        assert!(!src_all.contains(concat!("start", "_sent")) && !src_all.contains(concat!("START", "_ANSWER")), "no clock decides about a start");
+    }
+
+    /// Review of PR 110, findings 3 and N1: while the palette is on its way the shortcuts of the recording only stop, in
+    /// every state of the daemon and however long ago a start went out; the user is told when nothing is known to run
+    /// (a toggle during finalizing would become a new start of the daemon). No palette on its way leaves the shortcuts alone
+    #[test]
+    fn while_the_palette_is_on_its_way_a_shortcut_only_stops() {
+        use super::palette_gate as gate;
+        for state in [State::Idle, State::Loading, State::Listening, State::Finalizing, State::Error] {
+            for holding in [false, true] {
+                assert_eq!(gate(false, state, holding), Gate::Allow, "{state:?}");
+            }
+        }
+        assert_eq!(gate(true, State::Loading, false), Gate::Stop);
+        assert_eq!(gate(true, State::Listening, false), Gate::Stop);
+        assert_eq!(gate(true, State::Idle, true), Gate::Stop, "a hold or latch");
+        // nothing is known to run: the start that went out earlier may still wait (finalizing, a slow first start, an answer
+        // later than three seconds, an error of an older command), so the shortcut stops it as well; it never starts
+        for state in [State::Idle, State::Finalizing, State::Error] {
+            assert_eq!(gate(true, state, false), Gate::StopAndSay, "{state:?}");
+        }
+    }
+
+    /// Review of PR 110, finding 3, the path of the report: a start went out, the palette opens later (the daemon is
+    /// still finalizing, a start is queued at the daemon); every shortcut that follows sends a `stop` behind it, whatever
+    /// the events say in between, and nothing that arrives late starts anything: not a state event, not a late answer,
+    /// not a late keyboard sample
+    #[test]
+    fn a_stop_behind_an_earlier_start_is_sent_whatever_the_events_say_and_late_events_start_nothing() {
+        use super::palette_gate as gate;
+        use crate::ui::hold::{DaemonCmd, Hold, Out};
+        let t0 = std::time::Instant::now();
+        let mut h = Hold::new();
+        // Mod+E before the palette: a start is queued (the daemon is finalizing, it sets `pending_start`)
+        let sent: Vec<DaemonCmd> = h.press(t0).into_iter().filter_map(|o| if let Out::Daemon(c) = o { Some(c) } else { None }).collect();
+        assert_eq!(sent, [DaemonCmd::Start]);
+        // the key was released at once: a late `finalizing` and `idle` of the older recording end the hold
+        h.daemon_state(false);
+        h.reset();
+        // the palette opens; five seconds later the daemon still reports finalizing: the second shortcut
+        for state in [State::Finalizing, State::Idle, State::Error] {
+            let g = gate(true, state, h.polling() || h.latched());
+            assert_ne!(g, Gate::Allow, "{state:?}");
+            let outs = h.stop_only();
+            let cmds: Vec<DaemonCmd> = outs.iter().filter_map(|o| if let Out::Daemon(c) = o { Some(*c) } else { None }).collect();
+            assert_eq!(cmds, [DaemonCmd::Stop], "{state:?}: a stop, never a start");
+            // late events: a loading of the older start, a failure of an older sequence, a sample of the keys, the end
+            let mut late = vec![];
+            late.extend(h.daemon_state(true));
+            late.extend(h.sample(t0 + std::time::Duration::from_secs(6), Some(true)));
+            late.extend(h.daemon_state(false));
+            late.extend(h.reset());
+            assert!(late.iter().all(|o| !matches!(o, Out::Keys(true) | Out::Daemon(DaemonCmd::Start | DaemonCmd::Toggle))), "{state:?}: {late:?}");
+            assert!(!h.polling() && !h.latched());
+        }
+    }
+
+    /// Review of PR 110, third round, L1: the decision as the dispatch applies it. While the palette is on its way, every
+    /// shortcut of the recording yields the `stop` and never a start, in every state, held or not, and says so exactly when
+    /// nothing is known to run; without a palette on its way the shortcut is the plain one
+    #[test]
+    fn the_recording_shortcut_yields_a_stop_and_never_a_start_while_the_palette_opens() {
+        use super::recording_shortcut as shortcut;
+        use crate::ui::hold::{DaemonCmd, Hold, Out};
+        let now = std::time::Instant::now();
+        let cmds = |outs: &[Out]| -> Vec<DaemonCmd> { outs.iter().filter_map(|o| if let Out::Daemon(c) = o { Some(*c) } else { None }).collect() };
+        for toggle in [false, true] {
+            for state in [State::Idle, State::Loading, State::Listening, State::Finalizing, State::Error] {
+                for held in [false, true] {
+                    let mut h = Hold::new();
+                    if held {
+                        h.press(now);
+                    }
+                    let (say, outs) = shortcut(toggle, true, state, &mut h, now);
+                    assert_eq!(cmds(&outs), [DaemonCmd::Stop], "toggle {toggle}, {state:?}, held {held}: {outs:?}");
+                    assert!(!outs.iter().any(|o| matches!(o, Out::Keys(true))), "no polling starts");
+                    let nothing_known = !held && matches!(state, State::Idle | State::Finalizing | State::Error);
+                    assert_eq!(say, nothing_known, "toggle {toggle}, {state:?}, held {held}");
+                }
+            }
+            // no palette on its way: the plain shortcut, a start
+            let mut h = Hold::new();
+            let (say, outs) = shortcut(toggle, false, State::Idle, &mut h, now);
+            assert!(!say && cmds(&outs) == [if toggle { DaemonCmd::Toggle } else { DaemonCmd::Start }], "{outs:?}");
+        }
+    }
+
+    /// Review of PR 110, finding 3: a stop for the palette that is not ready ends a hold or latch and goes out as the
+    /// unambiguous `stop`, and it never starts the polling of the keys
+    #[test]
+    fn the_stop_of_a_shortcut_is_a_stop_and_never_starts_the_keys() {
+        use crate::ui::hold::{DaemonCmd, Hold, Out};
+        let stop = |o: &Out| matches!(o, Out::Daemon(DaemonCmd::Stop));
+        let mut h = Hold::new();
+        let outs = h.stop_only();
+        assert!(outs.len() == 1 && stop(&outs[0]), "idle: just the stop");
+        assert!(!h.polling() && !h.latched());
+        // while a key is held, the stop ends the polling and nothing starts it again
+        let mut h = Hold::new();
+        h.press(std::time::Instant::now());
+        assert!(h.polling());
+        let outs = h.stop_only();
+        assert!(matches!(outs[0], Out::Keys(false)) && stop(&outs[1]) && outs.len() == 2, "held: keys off, then stop");
+        assert!(!h.polling());
+        assert!(!h.stop_only().iter().any(|o| matches!(o, Out::Keys(true) | Out::Daemon(DaemonCmd::Start | DaemonCmd::Toggle))));
+    }
+
+    /// Review of 10c-1, N8: the reply of `panel_open` to a palette carries no `source`; the text actions' one still does
+    #[test]
+    fn the_palette_reply_has_no_source_and_the_text_actions_one_has() {
+        use crate::launch::Start;
+        let mut palette = Start { kind: Kind::Palette, ..Start::default() };
+        super::complete_meta(&mut palette, true);
+        assert_eq!(*palette.meta, serde_json::json!({"lock_off": true}));
+        let mut actions =
+            Start { kind: Kind::Actions, source: dictate_protocol::Source::Question, meta: serde_json::json!({"handoff": true}).into(), ..Start::default() };
+        super::complete_meta(&mut actions, false);
+        assert_eq!(*actions.meta, serde_json::json!({"handoff": true, "source": "question", "lock_off": false}));
+    }
 
     #[test]
     fn model_missing_notice_keeps_short_e3a_copy_and_preserves_specific_e5_and_e6_messages() {

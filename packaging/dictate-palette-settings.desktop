@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Dictate Palette Settings
+GenericName=Command palette settings
+Comment=Configure the command palette of dictate
+Exec=dictate-palette settings
+Icon=dictate
+Terminal=false
+Categories=Settings;
+Keywords=commands;launcher;palette;dictation;

@@ -45,10 +45,10 @@ mod mock_http;
 use characterisation_common::*;
 use daemon_common::*;
 use dictate::config::Config;
-use dictate::diagnose::probes::{Clock, PingTargetCfg, ProbeContext, ProbePaths};
-use dictate::diagnose::service::DiagDeps;
-use dictate::diagnose::{CollectLock, Identity, ProbeEnv};
-use dictate::palette::sources::DesktopEnv;
+use dictate_diagnose::probes::{Clock, PingTargetCfg, ProbeContext, ProbePaths};
+use dictate_diagnose::service::DiagDeps;
+use dictate_diagnose::{CollectLock, Identity, ProbeEnv};
+use dictate_palette::sources::DesktopEnv;
 use mock_http::{ollama_ndjson, split, Mock, Resp};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -142,6 +142,8 @@ fn ai_cfg(url: &str) -> Config {
     c.ai.endpoint = url.into();
     c.ai.model = "m1".into();
     c.ai.timeout_ms = 3000;
+    // a test needs something that uses AI
+    c.features.ai = true;
     c
 }
 
@@ -201,7 +203,7 @@ fn act_requests_reply_shapes() {
         }
         Resp::ok(json!({"message": {"content": "An invented rewrite."}, "done_reason": "stop"}))
     });
-    let h = Harness::start(act_cfg(&m.url));
+    let h = Harness::start_actions(act_cfg(&m.url));
     h.wait_state("idle");
     let mut rec = Rec::default();
     let g = rec.go_masked(&h, json!({"cmd": "act_grab", "text": "An invented\nselection of two lines.", "app": "firefox"}), Mode::Shape, &[]);
@@ -231,7 +233,7 @@ fn act_requests_reply_shapes() {
     rec.go(&h, json!({"cmd": "act_result", "id": id_of(&g2)}), Mode::Exact);
     rec.go(&h, json!({"cmd": "act_clear"}), Mode::Exact);
     // switched off: every request answers the same error
-    let off = Harness::start(quick_cfg());
+    let off = Harness::start_actions(quick_cfg());
     off.wait_state("idle");
     rec.go(&off, json!({"cmd": "act_grab", "text": "x"}), Mode::Exact);
     rec.go(&off, json!({"cmd": "act_run", "id": "1", "action": "explain"}), Mode::Exact);
@@ -247,7 +249,8 @@ fn act_requests_reply_shapes() {
 // --- Palette: pal_* ---------------------------------------------------------------------------------------------
 
 struct PalFx {
-    root: PathBuf,
+    /// the directory goes with its guard when the fixture drops
+    root: daemon_common::TempDir,
 }
 
 impl PalFx {
@@ -269,15 +272,9 @@ impl PalFx {
     fn start(&self, cfg: Config) -> Harness {
         let ctl = Arc::new(Ctl::default());
         *ctl.palette_env.lock().unwrap() = Some(DesktopEnv { data_home: None, data_dirs: vec![self.root.join("share")], ..DesktopEnv::default() });
-        let h = Harness::start_with(cfg, ctl);
+        let h = Harness::start_palette(cfg, ctl);
         assert_eq!(h.req(r#"{"cmd":"status"}"#)["ok"], true);
         h
-    }
-}
-
-impl Drop for PalFx {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 
@@ -298,7 +295,7 @@ fn pal_requests_reply_shapes() {
     let m = Mock::start(|_| {
         let mut v = serde_json::Map::new();
         let intent = json!({"intent": "focus_window", "query": "browser"});
-        for k in dictate::palette::ai::flat_schema()["properties"].as_object().unwrap().keys() {
+        for k in dictate_palette::ai::flat_schema()["properties"].as_object().unwrap().keys() {
             v.insert(k.clone(), intent.get(k).cloned().unwrap_or(Value::Null));
         }
         Resp::ok(json!({"message": {"role": "assistant", "content": Value::Object(v).to_string()}, "done_reason": "stop"}))
@@ -357,7 +354,8 @@ fn pal_requests_reply_shapes() {
 
 /// A fixture system: a root with `proc` and `sys`, a home folder, a folder for fake programs.
 struct DiagFx {
-    dir: PathBuf,
+    /// the directory goes with its guard when the fixture drops
+    dir: daemon_common::TempDir,
 }
 
 impl DiagFx {
@@ -407,21 +405,17 @@ impl DiagFx {
             }),
             identity: Arc::new(|_| Identity { user: "alice".into(), home: "/home/alice".into(), hostname: "box".into(), ..Default::default() }),
             lock: Box::leak(Box::new(CollectLock::new())),
-            ttl: dictate::diagnose::service::SESSION_TTL,
+            ttl: dictate_diagnose::service::SESSION_TTL,
             state: Some(self.dir.join("state/diagnose.json")),
+            first_id: 0,
+            clock: std::sync::Arc::new(dictate_socket::clock::boottime),
         }
     }
 
     fn start(&self, cfg: Config) -> Harness {
         let ctl = Arc::new(Ctl::default());
         *ctl.diag.lock().unwrap() = Some(self.deps());
-        Harness::start_with(cfg, ctl)
-    }
-}
-
-impl Drop for DiagFx {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        Harness::start_diagnose(cfg, ctl)
     }
 }
 

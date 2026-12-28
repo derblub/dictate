@@ -6,40 +6,66 @@ Aus der früheren `CLAUDE.md` (Abschnitt „Arbeitsweise mit Agenten“ und Fall
 
 - **Textausgabe unter Wayland** (`dictate-ui`, W2): Reihenfolge Eingabemethode (T3) → Einfügen (nicht in Terminals,
   nicht bei unbekannter `app_id`) → eigene virtuelle Tastatur (T2). Zeichen von T2 nur auf den Codes in
-  `ui::keymap::CHAR_CODES` (Chromium deutet z. B. Code 14 als Rücktaste), jede Taste in einem `flush` gedrückt und
-  losgelassen (niri lässt beim Zerstören nicht los). Trägt die Zwischenablage `x-kde-passwordManagerHint: secret`,
+  `ui::keymap::STANDARD` (Chromium deutet z. B. Code 14 als Rücktaste). Ein Programm unter XWayland liest eine Taste mit der
+  Belegung, die beim Verarbeiten gilt, nicht mit der beim Drücken (Block 11c): darum für jeden Text, für Rücktasten und für
+  `Ctrl+V` dieselbe Belegung mit zwei Zeichen je Taste, seltene Zeichen nur auf Plätzen, die der Text nicht braucht
+  (`Keymap::for_text`), und auf dem Code von V nie etwas anderes als `v` und `V`. niri verschickt eine Belegung nur, wenn sie
+  nicht die zuletzt verschickte ist; ein seitdem gestartetes Programm läse sonst mit der echten Tastatur, darum trägt jede
+  einen eigenen Namen (`to_xkb`). Jede Taste in einem `flush` drücken und
+  loslassen (niri lässt beim Zerstören nicht los). Trägt die Zwischenablage `x-kde-passwordManagerHint: secret`,
   wird getippt und nur der Hinweis gelesen. Eingabemethode nur für die Dauer einer Ausgabe (eine dauerhafte legte
   fcitx5/ibus lahm); niri schickt ihr `activate` erst nach einer Rundreise. Inhalte und Text nie loggen.
+  **Ein Text, ein Weg** (Block 11c, `ui::output::route`, `tests/wayland/order.sh`): Text über T3 und Tasten von T2 haben keine
+  gemeinsame Reihenfolge, und kein `done` und kein `surrounding_text` belegt, dass das Feld eine Taste verarbeitet hat. Ein Text
+  geht darum nie über beide: Umbrüche gehen im Commit mit (T3), mit Rücktasten dahinter wird alles getippt. Keine neue
+  Wartefrist einbauen, die das umgeht. Ein Commit nur aus `\n` wird in Chromium zum Enter-Druck (sendet im Chat): einzelne
+  Umbrüche bleiben Shift+Return (`one_commit`, `commits`). Ausnahme Firefox samt Ablegern und Flatpaks (`loses_line_breaks`): Quill verliert dort die
+  Umbrüche eines Commits, darum einfügen. Gemessen, Tabelle in `PLAN-phase-1-core-split.md`, Block 11c.
+  **Einfügen** (`clip.rs`): das Protokoll sagt nicht, wer abholt (Feld oder Verlauf). Den alten Inhalt nie nach Ablauf einer
+  Frist zurücklegen, nur nach einer Abholung (`back_at`); sonst fügt ein beschäftigtes Feld ihn ein. Ein Feld, das beim Start
+  der Ausgabe länger als `IM_SETTLE` hängt, meldet keine Eingabemethode und bekommt den Text eingefügt.
+  „niri antwortet nicht“ (`niri::NoAnswer`) ist nicht „kein Fenster“.
 
 - **dictate-ui und GTK/niri:** einen abgelaufenen glib-Zeitgeber (`timeout_add_local_once`, Rückgabe `Break`) nie mit
   `SourceId::remove` entfernen (Panic): im Rückruf das gemerkte `SourceId` nur vergessen. `glib::set_prgname` vor
   `gtk::init` setzt die `app_id` der Fenster (`dictate-panel`, Fensterregel in `niri/dictate-binds.kdl`). Schreibende
   niri-Aktionen (`set_window_height`, `move_window_by`) nur auf das eigene Fenster (`niri::own_window`/`placement`:
   `app_id` **und** eigene PID, Entscheidung 13). Ragt das Panel nach dem Wachsen unten hinaus, schiebt es der Resizer
-  relativ hoch (`niri::shift_into_view`; niri behält die Oberkante und klemmt nicht, `SetFixed` zählt im
+  relativ hoch (`dictate_gtk_kit::panel::shift_into_view`; niri behält die Oberkante und klemmt nicht, `SetFixed` zählt im
   Arbeitsbereich, den IPC nicht nennt). Hover im Panel baut nichts neu auf (`Effect::Highlight`), sonst verschluckt der Neuaufbau Klicks.
   Die Sperre (`lock.rs`) läuft über gio im Hauptthread, Abos nur mit Absender `org.freedesktop.login1`, vor
   `GetSession`; `exit-on-close` aus (sonst endete `dictate-ui` mit 0, ohne Neustart), Neuverbindung mit Backoff.
   Beobachtet werden die Sitzungen aus `XDG_SESSION_ID` **und** `auto` (gelöscht wird bei jeder), das Öffnen sperrt
   nur der `LockedHint` der Sitzung hinter `auto` (auf dem Rechner des Autors war die Wayland-Sitzung am 20.11. Nummer 2, im Spike 4).
-  Sperre: Panel zu, `act_clear`/`diag_clear` auf eigenen Verbindungen (`Act::clear_all_now`), Ausgabe abgebrochen
+  Sperre: Panel zu, `act_clear`/`diag_clear` auf eigenen Verbindungen (`app::locked`), Ausgabe abgebrochen
   wie Mod+Ctrl+E, Mod+I verweigert (Hinweis im Overlay).
+- **dictate-ui, Panel-Sitzung auf `ui.sock`** (Phase 1, Block 9c-2b, `docs/interfaces/actions.md`): `read`, `replace`
+  und `copy` nur auf der Verbindung, deren erste Zeile `panel_open` war, nie über eine ID oder ein Token; ein Panel zur
+  Zeit auch mit den eigenen Panels; Sperre beendet die Sitzung (`closed` `locked`). PRIMARY nur nach der Fensterprüfung
+  über niri (fokussiertes Fenster mit `app_id` des Panels **und** PID der Gegenstelle) in `panel_link.rs`; der Ausgabe-Thread prüft auf seinem eigenen Thread direkt vor dem Lesen von PRIMARY und vor dem
+  Füllen der Zwischenablage, ob die Sitzung noch offen ist (`output::Still`).
+  The overlay admits only the PID it started with the one-time launch secret on stdin. The GTK window exists at
+  admission and becomes visible afterwards. The panel closes on focus loss and the overlay ends sessions without
+  a verified window after ten seconds. Never log the ticket or session text.
 - **dictate-ui, Regeln aus der Durchsicht W3:** Befehle an den Ausgabe-Thread mit Frist nur über den Anspruchs-Slot
   (`output::Claim`: aufgegeben = nie mehr ausgeführt; ein „gescheitertes“ Copy setzte sonst später doch CLIPBOARD).
   `panel_visible` (Hauptthread setzt es bei `Show`/`Hide`) sperrt jede Ausgabe ins Panel, auch je Zeichen, unabhängig
   von niri. Jedes neue Modul in `crates/dictate-ui/src/bin/dictate-ui/` gehört in die Liste von `sources_stay_apart` (`primary.rs`).
   Markdown aus KI-Antworten: Schachtelung höchstens 8, Suchen gemerkt (`Finder`), Test mit langen Markenketten.
-- **dictate-ui, Regeln aus der Durchsicht W4:** Das Feld „What is wrong?“ nur mit `grab_focus_without_selecting`
+- **Diagnose-Panel, Regeln aus der Durchsicht W4 (seit Block 11b im Programm `crates/dictate-diagnose-panel`, nicht mehr in `dictate-ui`):** Das Panel
+  startet kein Programm, liest keine Datei, weder Markierung noch Zwischenablage (Test `the_sources_start_no_program_and_read_no_selection`,
+  `deny-src` in `scripts/deps-policy.txt`); Copy geht über das Overlay. Beim Schließen löscht es den Bericht direkt bei `dictate-diagnose` und
+  wiederholt das bis zur Bestätigung; das Overlay tut dasselbe bei Sitzungsende, Sperre und Start (`diagnose.rs`, `Clearer`). Das Feld „What is wrong?“ nur mit `grab_focus_without_selecting`
   fokussieren (sonst markiert GTK den Inhalt und bietet das ungefilterte Symptom als PRIMARY an; Prüfung über
-  `nested-clip watch-primary`), `InputHints::PRIVATE`. Das Diagnose-Panel schließt mit Ablauf der Daemon-Sitzung
+  `nested-clip watch-primary`), `InputHints::PRIVATE`. Das Diagnose-Panel schließt mit Ablauf der Sitzung von `dictate-diagnose`
   (`expires_in_s`, auch bei aktiver Nutzung) und löscht Bericht und Antwort, sobald ein Aufruf die Sitzung als
-  unbekannt meldet (`CallErr::unknown_session`, etwa nach Neustart des Daemons).
+  unbekannt meldet (`CallErr::unknown_session`, etwa nach Neustart des Programms).
   Klickziele im Panel erst berechnen, wenn es liegt und ruht (`panel_settled` in `tests/wayland/actions.sh`: das
   Hochschieben läuft im Resizer-Thread). Neue Zeilen oder längere Texte auf einer Seite des Einstellungsfensters
   prüft der Schritt `gui`; seit W6 Block B kommen die Klickziele dort aus dem Lage-Log, nicht aus festen Zahlen.
-- **dictate-ui, Regeln aus W5 (Befehlspalette):** Neue Module in `crates/dictate-ui/src/bin/dictate-ui/` in `MODULES`
-  (`sources_stay_apart`). `no_shell_anywhere` erlaubt genau ein `Command::new(exe.path())` (`pal_host.rs`) und genau ein
-  `Action::Spawn` (`niri.rs`), kein `SpawnSh`; die Teile ohne GTK (Bibliothek von `crates/dictate-ui`, `crates/dictate-gtk-kit`, `ctl.rs` in `dictate-protocol`) starten keinen Prozess; Programme nur über die Naht
+- **Befehlspalette, Regeln aus W5 (seit Block 10c-2 im Programm `crates/dictate-palette-panel`, nicht mehr in `dictate-ui`):** Neue Module des Overlays in `crates/dictate-ui/src/bin/dictate-ui/` in `MODULES`
+  (`sources_stay_apart`), neue Quelldateien des Panels in `SOURCES` (`no_shell_anywhere` in `crates/dictate-palette-panel/src/main.rs`). Das Overlay hat kein `Command::new` mit aufgelöstem Programm mehr; `no_shell_anywhere` des Panels erlaubt genau ein `Command::new(exe.path())` (`pal_host.rs`) und genau ein
+  `Action::Spawn` (`niri.rs`), kein `SpawnSh`, `Launch::new(` nur in `pal_exec.rs`, `Programs::session(` nur in `main.rs`; der Test des Overlays liest den Ordner des Panels mit und kennt nur diese zwei Ausnahmen. Das Panel liest keine Datei (`deny-src std::fs`) und hat kein `dictate-config`; die argv eines Desktop-Eintrags aus der Antwort der Palette gelten als vertraut (`docs/interfaces/palette.md`); die Teile ohne GTK (Bibliothek von `crates/dictate-ui`, `crates/dictate-gtk-kit`, `ctl.rs` in `dictate-protocol`) und das Fenster der Panels (`crates/dictate-gtk-panel`) starten keinen Prozess; Programme nur über die Naht
   `Programs` (Suchpfad, Tests legen ihn auf Fake-Programme, `run.sh` bricht ohne sie ab). Jede niri-Aktion nur mit
   der ID aus dem Kandidaten bzw. dem Fenster vor dem Öffnen, nie „das fokussierte“. Nie `{:?}` auf Palettentypen;
   `CallErr` und `pal::Origin` ohne `Debug`. Jeder Auftrag an eine Bahn in `pal.rs` antwortet genau einmal. In `app.rs`

@@ -1,7 +1,8 @@
 # dictate – Design (Noctalia)
 
-Verbindlich für alles Sichtbare von dictate unter niri: Overlay, Panels und Befehlspalette in `dictate-ui` (GTK 4) und
-das Einstellungsfenster `dictate-settings` (egui). Grundlage ist die Entscheidung vom 20.11.2026 (Entscheidung 9 in
+Verbindlich für alles Sichtbare von dictate unter niri: das Overlay `dictate-ui`, die GTK-Fenster
+`dictate-actions-panel`, `dictate-palette-panel` und `dictate-diagnose-panel` sowie `dictate-settings` und die
+Einstellungsfenster der Werkzeuge (egui). Grundlage ist die Entscheidung vom 20.11.2026 (Entscheidung 9 in
 `PLAN-wayland.md`): dictate richtet sich nach der Palette, die Noctalia auch für niri, Alacritty und niri-coach
 erzeugt; das frühere Design nach dem Pushing Pixels Design Guide (Tokens, Versalien, Ecken 0, Glühen) entfällt und
 steht nur noch in der Git-Geschichte (bis W6, Commit vor Block E). Herleitung der Einzelheiten: `PLAN-wayland.md` 6h
@@ -32,7 +33,7 @@ das Zeichen im Logo. Ein Akzent (`primary`).
 
 ### Rollen und ihre Verwendung
 
-| Rolle | `dictate-ui` (Overlay, Panels) | Einstellungsfenster |
+| Rolle | Overlay und Panels (GTK 4) | Einstellungsfenster |
 |---|---|---|
 | `surface` | Karte des Overlays (mit eingestellter Deckkraft), Grund der Panels | Inhalt und Aktionsleiste |
 | `surface_container_low` | – | Seitenleiste, Bildschirm der Overlay-Vorschau |
@@ -51,7 +52,7 @@ Deckkräfte als Konstanten: `crates/dictate-egui-kit/src/theme.rs` (`CHIP_FILL`,
 Einstellungsfenster liest Farben nur über `theme::th()`; `Theme` ist die einzige Stelle, an der Rollen zu Farben werden.
 
 Auf gefüllten Akzentflächen steht in beiden Programmen `on_primary`, nie `surface` (Entscheidung 22; Test
-`text_on_the_accent_is_on_primary` in `crates/dictate-ui/src/bin/dictate-ui/panel.rs`).
+`text_on_the_accent_is_on_primary` in `crates/dictate-gtk-panel/src/lib.rs`).
 
 ### Kontrast
 
@@ -79,7 +80,7 @@ Abgeschaltete Bedienelemente (30 % bzw. 50 %) treten bewusst zurück und sind au
   Seitenleiste, Knöpfe und Chips (Gewicht 400); 0,85 em Hinweise, Meldungen unter Feldern, Textknöpfe in Tabellen
   und Mono; 0,8 em Gruppenlabels (Gewicht 600, `on_surface_variant`); 1,1 em Seitentitel im Fenster und Überschriften im Panel
   (Gewicht 600). Der Kopf des Panels (`.dp-title`) ist 0,85 em, 600, `on_surface_variant`.
-- **Keine Versalien, keine Laufweite** im Einstellungsfenster. Das Panel von `dictate-ui` hat bei Titel und
+- **Keine Versalien, keine Laufweite** im Einstellungsfenster. Ein Panel hat bei Titel und
   Gruppenlabels noch `letter-spacing: 1px` (vermerkte Abweichung, L50).
 - Gewicht 600: dieselbe Datei mit Achse `wght`, sonst die statische Datei, die fontconfig für `semibold` nennt.
 
@@ -109,9 +110,9 @@ Abgeschaltete Bedienelemente (30 % bzw. 50 %) treten bewusst zurück und sind au
   leere Zellen (`on_surface` 12 %), die letzte im Akzent. Fehler: die letzte als gestrichelter Slot (40 %).
 - Gezeichnet wird nur bei Pegel-Events und Zustandswechseln, kein Animations-Timer. Keine Statustexte.
 
-## Panels und Befehlspalette (`dictate-ui`)
+## Panels und Befehlspalette (GTK 4)
 
-GTK-Fenster mit `app_id` `dictate-panel`, CSS aus den Rollen (`crates/dictate-ui/src/bin/dictate-ui/panel.rs`, `panel_css`): Grund
+GTK-Fenster mit `app_id` `dictate-panel`, CSS aus den Rollen (`crates/dictate-gtk-panel/src/lib.rs`, `css`): Grund
 `surface`, Rand 1 px `outline_variant`, Ecken 12; Kopf mit Titel in `on_surface_variant` (0,85 em, 600), Zeilen
 40 px hoch mit Ecken 8, aktive Zeile `primary` 16 %, Kürzel als Chip (Mono 0,85 em, Rahmen `outline_variant`, Ecken
 4), Hauptknopf `primary` mit Text `on_primary`, Zweitknopf mit Rahmen, Vorschau- und Codeflächen `outline_variant` 45 %, Geheimnis-Warnung
@@ -132,7 +133,7 @@ mit Rahmen `error`. Markdown aus KI-Antworten: Überschriften 1,1 em 600, Zitat 
   Ecken 4; Hover Rahmen `primary` 40 %; gewählt Rahmen und Text `primary`, Fläche `primary` 10 %.
 - **Slider:** Spur 8 px rund in `outline_variant`, Füllung und Daumen (24 px rund) `primary`.
 - **Knöpfe:** Hauptknopf („Apply“) gefüllt `primary`, Text `on_primary`, wie geschrieben (keine Versalien),
-  abgeschaltet 30 % Deckkraft; Zweitknopf („Revert“, „Test“) 1 px `outline_variant`, Text `on_surface`. Textknöpfe in
+  abgeschaltet auf `surface_container` ohne Akzent, Text `on_surface_variant` (hell `on_surface`, sonst kaum lesbar); Zweitknopf („Revert“, „Test“) 1 px `outline_variant`, Text `on_surface`. Textknöpfe in
   Tabellen 0,85 em ohne Rahmen.
 - **Tabellen** (Vokabular, Profile, Verlauf): Zeilen durch 1 px `outline_variant` getrennt, keine Zebrastreifen.
 - **Pixel-Meter** (Modell-Download): 8 Zellen 8 px auf 11 px, gefüllt `primary`, leer `on_surface` 12 %.
@@ -144,6 +145,17 @@ mit Rahmen `error`. Markdown aus KI-Antworten: Überschriften 1,1 em 600, Zitat 
   Overlay bei langer Mitschrift (größte Breite, zwei Zeilen); Text als Balken (`on_surface`, Tail
   `on_surface_variant`), weil Schrift in diesem Maßstab unleserlich wäre. Welle mit festen mittleren Pegeln, kein
   Zeitgeber. Maße, Welle und Töne aus `crates/dictate-gtk-kit/src/wave.rs`, nicht abgeschrieben.
+- **Fenster der Werkzeuge** (`dictate-text settings`, `dictate-actions settings`, `dictate-palette settings`, `dictate-diagnose settings`, Rahmen in `crates/dictate-tool-window`): 860 × 860, schwebend, ohne
+  Seitenleiste, sonst dieselben Maße; ab 420 × 420 benutzbar, unter 700 px Breite 20 px Rand, dann stehen Feld und Liste
+  untereinander. Reihenfolge der Tabulatortaste von oben nach unten, zuletzt „Apply“ und „Revert“; hat ein Werkzeug eigene Einstellungen, stehen oben zwei Chips (seine Seite, „AI“), jede Seite behält ihre Stelle; das Element mit dem Fokus ist
+  immer im Bild. Hat sich die Datei geändert, während jemand schreibt, steht die Wahl („Keep mine“, „Take the one on disk“)
+  über den Knöpfen und verdeckt das Feld nicht.
+- **Einstellungsfenster, Tabulatortaste:** Seitenleiste, dann die Seite von oben nach unten, zuletzt „Apply“ und „Revert“. Das
+  Element mit dem Fokus ist immer im Bild, auch im kleinsten Fenster (820 × 560). Dort scrollt die Seitenleiste, die Zeile mit
+  dem Zustand des Daemons bleibt unten stehen.
+- **Abgelehntes Speichern** (alle Einstellungsfenster): Das Fenster öffnet die Seite des betroffenen Felds und scrollt dorthin, bei einer
+  Liste zum Eintrag. Danach bleibt die Seite, wo der User sie hinbewegt. Hinweise und Fehler unter dem Feld eines Modells sind ganze Sätze.
+  Die Meldung nennt das Feld so, wie es im Fenster heißt, bei Listen und Profilen mit der Nummer ab 1 („Terminal classes, entry 8: …“).
 - Hinweisleiste „Daemon not running …“ auf `surface_container`, Text `on_surface`; kein Gelb.
 
 ## Logo und Marke

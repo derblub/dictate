@@ -31,8 +31,9 @@
 //! - [`markdown`]: ranges and contents of fenced code blocks (`code_blocks`, `fenced_ranges`).
 //! - [`SecretText`], [`wipe`], [`wipe_bytes`]: text that never reaches a log and is overwritten when it is freed.
 //!
-//! The files moved here unchanged from `src/actions/`; the root crate `dictate` still offers them under the old paths
-//! (`actions::secrets`, `actions::markdown`, `actions::store`).
+//! The files moved here unchanged from `src/actions/`; since phase 1, block 9 the root crate `dictate` and
+//! `dictate-actions` use them under these paths (the old paths `actions::secrets`, `actions::markdown` and
+//! `actions::store` are gone with the module).
 
 pub mod markdown;
 pub mod panic_report;

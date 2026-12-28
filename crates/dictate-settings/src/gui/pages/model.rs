@@ -24,11 +24,12 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
+use crate::config::limits;
 use crate::gui::model_verification::Verdict;
 use crate::gui::{downloads, downloads::DlState, layout_log, theme::*, widgets::*, App, CatalogItem, DaemonEngine, Verify};
 use egui::Ui;
 
-use dictate_config::expand_tilde;
+use dictate_models::expand_tilde;
 use dictate_models::{self as models, CatalogEntry, Engine, Languages};
 
 /// One-line summary of the speech engine and its capabilities for a configured model path.
@@ -95,6 +96,15 @@ pub(crate) fn initial_prompt_hint(global_model: &str) -> &'static str {
     }
 }
 
+/// Hint for Recognition › Quality › German command words as a hint (`command_prompt`, decision D12).
+pub(crate) fn command_prompt_hint(global_model: &str) -> &'static str {
+    if models::accepts_for_path(&expand_tilde(global_model.trim())).vocabulary_prompt {
+        "Gives the recognizer an example sentence with the German command words (Komma, Punkt, neuer Absatz, Klammer auf) before every dictation. In measurements it wrote more of them as commands (90 to 96 % of the items right), but it made plain read-aloud text slightly worse and sometimes changed the first word. Off by default. German dictation only."
+    } else {
+        "Gives the recognizer an example sentence with the German command words before every dictation. Off by default. Not used by this model."
+    }
+}
+
 /// Hint for Recognition › Quality › Final pass beam size.
 pub(crate) fn beam_size_hint(global_model: &str) -> &'static str {
     if models::accepts_for_path(&expand_tilde(global_model.trim())).vocabulary_prompt {
@@ -117,7 +127,7 @@ fn metadata(entry: &CatalogEntry) -> [String; 3] {
         Languages::Independent => "Language-independent".into(),
     };
     [
-        format!("{engine}  ·  Disk {}  ·  RAM {}  ·  VRAM {}", human(entry.disk_bytes()), memory(entry.ram_mib), memory(entry.vram_mib)),
+        format!("{engine}  ·  Disk {}  ·  RAM {}  ·  VRAM {}", human(entry.disk_bytes()), memory(entry.expected_ram_mib()), memory(entry.vram_mib)),
         format!("Languages: {languages}"),
         format!("{}  ·  {}", entry.license, entry.attribution),
     ]
@@ -215,6 +225,7 @@ fn use_chip(file: &str, active: bool, onnx: bool) -> UseChip {
 #[derive(Debug, PartialEq, Eq)]
 enum RowAction {
     Installed,
+    DownloadFp32,
     Download,
     /// Die Datei ist da, passt aber nicht zur Prüfsumme des Katalogs: derselbe Download wie bei einer fehlenden Datei,
     /// er ersetzt sie erst nach bestandener Prüfung (`downloads::download_file`: `.part`, dann umbenennen), gelöscht wird
@@ -230,7 +241,7 @@ enum RowAction {
 }
 
 /// `status`: der Prüfstand der vorhandenen Datei (`verification_status`); nur bei `have` von Belang.
-fn row_action(item: &CatalogItem, have: bool, onnx: bool, status: &str) -> RowAction {
+fn row_action(item: &CatalogItem, have: bool, onnx: bool, status: &str, missing_fp32: bool) -> RowAction {
     // Zuerst die Engine: ein vorhandenes Modell, das diese Fassung nicht ausführen kann, ist nicht „Installed“ (die Liste
     // „Installed“ darüber sagt dasselbe)
     if let Some(reason) = item.spec.and_then(|entry| models::engine_unavailable(entry.engine, onnx)) {
@@ -241,6 +252,8 @@ fn row_action(item: &CatalogItem, have: bool, onnx: bool, status: &str) -> RowAc
         } else {
             RowAction::FailedVerification
         }
+    } else if have && missing_fp32 {
+        RowAction::DownloadFp32
     } else if have {
         RowAction::Installed
     } else if item.has_checksum() {
@@ -338,7 +351,7 @@ fn cuda_status_banner(engine: &DaemonEngine, ui: &mut Ui) {
             }
             if engine.fallback {
                 ui.add_space(4.0);
-                ui.add(egui::Label::new(small("Your configured Whisper model stays in config.toml and will be used again when CUDA is available.")).wrap());
+                ui.add(egui::Label::new(small("Your configured Whisper model stays in the settings and will be used again when CUDA is available.")).wrap());
                 if !engine.model.is_empty() {
                     ui.add(egui::Label::new(small(capabilities_summary(&engine.model))).wrap());
                 }
@@ -442,10 +455,38 @@ fn default_model_banner(app: &mut App, ui: &mut Ui) {
     ui.add_space(24.0);
 }
 
+fn save_automatic_download(root: &std::path::Path, requested: bool) -> (bool, Option<&'static str>) {
+    use dictate_model_download::helper;
+    let result = helper::set_automatic(root, requested);
+    let enabled = helper::automatic(root);
+    let error = if result.is_ok() && enabled == requested {
+        None
+    } else if root.is_symlink() {
+        Some("Automatic downloads are unavailable because the models folder is a symbolic link.")
+    } else {
+        Some("Could not save this setting. Check that the models folder is writable.")
+    };
+    (enabled, error)
+}
+
+fn automatic_download(app: &mut App, ui: &mut Ui) {
+    let hint = "At startup, add the more accurate encoder (2.3 GiB) to an installed Parakeet model on systems with at least 16 GiB of RAM. Changes are saved immediately. Turning this off keeps installed files and lets current downloads finish.";
+    field(ui, "Download the larger model automatically", Some(hint), app.automatic_download_error, |ui, _| {
+        let response = toggle_chip(ui, &mut app.automatic_download, "On", "Off");
+        layout_log::note(ui, || "model.automatic".into(), &response);
+        if response.clicked() {
+            (app.automatic_download, app.automatic_download_error) = save_automatic_download(&models::models_dir(), app.automatic_download);
+        }
+    });
+}
+
 pub fn show(app: &mut App, ui: &mut Ui) {
     page_header(ui, "Model", "Which recognition model runs, and how long it stays in memory.");
     if let Some(engine) = app.daemon_engine.clone() {
         cuda_status_banner(&engine, ui);
+    }
+    if let Some(message) = &app.encoder_upgrade {
+        ui.add(egui::Label::new(small(message)).wrap());
     }
     default_model_banner(app, ui);
     let errs: Vec<Option<String>> = ["model", "vad_model", "threads", "idle_unload_s"].iter().map(|k| app.err(k)).collect();
@@ -461,8 +502,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 ui.add(egui::Label::new(text(line, Size::Body, egui::FontFamily::Proportional, color)).wrap());
             });
         }
-        let model_status = model_field_line(&s.model, &dictate_config::default_model(), true, onnx, &app.verify);
-        let vad_status = model_field_line(&s.vad_model, &dictate_config::default_vad_model(), false, onnx, &app.verify);
+        let model_status = model_field_line(&s.model, &dictate_models::default_model(), true, onnx, &app.verify);
+        let vad_status = model_field_line(&s.vad_model, &dictate_models::default_vad_model(), false, onnx, &app.verify);
         let caps_line = capabilities_summary(&s.model);
         field(ui, "Model file or folder", model_status.as_deref(), errs[0].as_deref(), |ui, e| {
             mono_edit(ui, &mut s.model, e, 520.0);
@@ -472,7 +513,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             mono_edit(ui, &mut s.vad_model, e, 520.0);
         });
         field(ui, "CPU threads", None, errs[2].as_deref(), |ui, e| {
-            number(ui, &mut s.threads, 1, 64, "", e);
+            number(ui, &mut s.threads, limits::THREADS, "", e);
         });
         field(
             ui,
@@ -480,10 +521,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             Some("Frees model memory (RAM and VRAM) after this long without use. 0 keeps it loaded."),
             errs[3].as_deref(),
             |ui, e| {
-                number(ui, &mut s.idle_unload_s, 0, 86400, " s", e);
+                number(ui, &mut s.idle_unload_s, limits::IDLE_UNLOAD_S, " s", e);
             },
         );
     });
+
+    group(ui, "Automatic downloads", |ui| automatic_download(app, ui));
 
     group(ui, "Installed", |ui| {
         if app.installed.is_empty() {
@@ -561,7 +604,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 Some(target) if have => verification_status(&downloads::models_dir().join(target), &app.verify),
                 _ => "Not installed",
             };
-            let action = row_action(c, have, models::onnx_available(), status);
+            let missing_fp32 =
+                have && c.spec.is_some_and(CatalogEntry::includes_fp32) && models::verification::encoder_records(&models::parakeet_int8_path()).is_none();
+            let action = row_action(c, have, models::onnx_available(), status, missing_fp32);
             ui.horizontal(|ui| {
                 let details_width = (ui.available_width() - 208.0).clamp(240.0, 570.0);
                 cell(ui, egui::vec2(details_width, 56.0), egui::Layout::top_down(egui::Align::LEFT), |ui| {
@@ -569,6 +614,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     ui.add_space(8.0);
                     ui.label(body(&c.id));
                     match app.downloads.get(&c.id).map(|d| &d.progress.state) {
+                        Some(DlState::Waiting) => {
+                            ui.label(small("Waiting for another download…"));
+                        }
+                        Some(DlState::Deferred) => {
+                            ui.label(small("int8 installed. Try downloading fp32 again in 15 minutes."));
+                        }
                         Some(DlState::Failed(m)) => {
                             ui.add(egui::Label::new(text(m.clone(), Size::Small, egui::FontFamily::Proportional, th().error)).wrap());
                         }
@@ -613,8 +664,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                             RowAction::Installed => {
                                 chip(ui, "Installed", true);
                             }
-                            RowAction::Download | RowAction::Redownload => {
-                                let label = if action == RowAction::Redownload { "Download again" } else { "Download" };
+                            RowAction::Download | RowAction::Redownload | RowAction::DownloadFp32 => {
+                                let label = match action {
+                                    RowAction::Redownload => "Download again",
+                                    RowAction::DownloadFp32 => "Download fp32",
+                                    _ => "Download",
+                                };
                                 let button = secondary_button(ui, label);
                                 layout_log::note(ui, || format!("model.download.{}", c.id), &button);
                                 if button.clicked() {
@@ -652,6 +707,23 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
+
+    #[test]
+    fn automatic_download_explains_a_linked_models_folder_without_writing_through_it() {
+        let dir = TestDir::new("linked-models");
+        let target = dir.join("target");
+        let link = dir.join("models");
+        std::fs::create_dir(&target).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let (enabled, error) = save_automatic_download(&link, true);
+        assert!(!enabled);
+        assert!(error.unwrap().contains("symbolic link"));
+        assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
+        assert_eq!(save_automatic_download(&target, true), (true, None));
+        assert_eq!(save_automatic_download(&target, false), (false, None));
+    }
 
     #[test]
     fn installed_model_selection_uses_the_matching_config_field() {
@@ -682,8 +754,7 @@ mod tests {
 
     #[test]
     fn missing_model_shows_not_installed_instead_of_unverified() {
-        let dir = std::env::temp_dir().join(format!("dictate-model-status-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-model-status-{}", std::process::id())));
         std::fs::create_dir_all(&dir).unwrap();
         let entry = dictate_models::find("silero-v5.1.2").unwrap();
         let file = &entry.files[0];
@@ -697,7 +768,6 @@ mod tests {
         let stamp = crate::gui::model_verification::VerifiedFile::new(&path, file.sha256, &created.metadata().unwrap());
         crate::gui::model_verification::write_receipt(&path, entry.id, vec![stamp]).unwrap();
         assert_eq!(verification_label(&path), "Verified");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn item(id: &str) -> CatalogItem {
@@ -708,22 +778,24 @@ mod tests {
     fn parakeet_is_offered_only_in_a_build_that_can_run_it() {
         let parakeet = item("parakeet-tdt-0.6b-v3-int8");
         // Ohne ONNX: kein Download, auch wenn die Prüfsummen stimmen
-        assert_eq!(row_action(&parakeet, false, false, "Not installed"), RowAction::Unavailable(models::NO_ONNX));
-        assert_eq!(row_action(&parakeet, false, true, "Not installed"), RowAction::Download);
+        assert_eq!(row_action(&parakeet, false, false, "Not installed", false), RowAction::Unavailable(models::NO_ONNX));
+        assert_eq!(row_action(&parakeet, false, true, "Not installed", false), RowAction::Download);
         // Whisper und VAD hängen nie an ONNX
         for id in ["large-v3-turbo-q5_0", "silero-v5.1.2"] {
-            assert_eq!(row_action(&item(id), false, false, "Not installed"), RowAction::Download, "{id}");
+            assert_eq!(row_action(&item(id), false, false, "Not installed", false), RowAction::Download, "{id}");
         }
-        // Mit ONNX bleibt, was schon da ist, „Installed“ (es zu löschen ist nicht Sache dieser Seite)
-        assert_eq!(row_action(&parakeet, true, true, "Verified"), RowAction::Installed);
+        // The manual upgrade is available independently of the automatic download preference.
+        assert_eq!(row_action(&parakeet, true, true, "Verified", true), RowAction::DownloadFp32);
+        assert_eq!(row_action(&parakeet, true, false, "Verified", true), RowAction::Unavailable(models::NO_ONNX));
+        assert_eq!(row_action(&parakeet, true, true, "Verified", false), RowAction::Installed);
         // Ohne ONNX ist es nicht „Installed“, sondern nicht verfügbar, mit demselben Grund wie in der Liste darüber und in
         // der Modellauswahl, auch wenn zugleich die Prüfsumme nicht stimmt
         for status in ["Verified", "Unverified", "Verifying…", CHECKSUM_MISMATCH] {
-            assert_eq!(row_action(&parakeet, true, false, status), RowAction::Unavailable(models::NO_ONNX), "{status}");
+            assert_eq!(row_action(&parakeet, true, false, status, false), RowAction::Unavailable(models::NO_ONNX), "{status}");
         }
         // Ohne Prüfsumme gibt es keinen Knopf
         let unchecked = CatalogItem { sha256: String::new(), spec: None, ..item("silero-v5.1.2") };
-        assert_eq!(row_action(&unchecked, false, true, "Not installed"), RowAction::None);
+        assert_eq!(row_action(&unchecked, false, true, "Not installed", false), RowAction::None);
     }
 
     #[test]
@@ -732,20 +804,20 @@ mod tests {
         for onnx in [false, true] {
             // Ein Nachweis oder eine laufende Prüfung ändert nichts an „Installed“
             for status in ["Verified", "Unverified", "Verifying…"] {
-                assert_eq!(row_action(&vad, true, onnx, status), RowAction::Installed, "{status}");
+                assert_eq!(row_action(&vad, true, onnx, status, false), RowAction::Installed, "{status}");
             }
             // Eine Datei, die nicht zur Prüfsumme passt: derselbe Download wie bei einer fehlenden Datei
-            assert_eq!(row_action(&vad, true, onnx, CHECKSUM_MISMATCH), RowAction::Redownload);
-            assert_eq!(row_action(&item("large-v3-turbo-q5_0"), true, onnx, CHECKSUM_MISMATCH), RowAction::Redownload);
+            assert_eq!(row_action(&vad, true, onnx, CHECKSUM_MISMATCH, false), RowAction::Redownload);
+            assert_eq!(row_action(&item("large-v3-turbo-q5_0"), true, onnx, CHECKSUM_MISMATCH, false), RowAction::Redownload);
         }
         assert!(failed_verification_note(&RowAction::Redownload).starts_with("Failed verification"));
         // Ein Ordner aus mehreren Dateien wird nicht ersetzt (der Download verweigert einen vorhandenen): nur der Hinweis
         let parakeet = item("parakeet-tdt-0.6b-v3-int8");
-        assert_eq!(row_action(&parakeet, true, true, CHECKSUM_MISMATCH), RowAction::FailedVerification);
+        assert_eq!(row_action(&parakeet, true, true, CHECKSUM_MISMATCH, false), RowAction::FailedVerification);
         assert!(failed_verification_note(&RowAction::FailedVerification).contains("Move or remove the folder"));
         // Ohne Prüfsumme im Katalog ließe sich nichts herunterladen
         let unchecked = CatalogItem { sha256: String::new(), spec: None, ..item("silero-v5.1.2") };
-        assert_eq!(row_action(&unchecked, true, true, CHECKSUM_MISMATCH), RowAction::FailedVerification);
+        assert_eq!(row_action(&unchecked, true, true, CHECKSUM_MISMATCH, false), RowAction::FailedVerification);
     }
 
     #[test]
@@ -777,8 +849,7 @@ mod tests {
 
     #[test]
     fn unverified_file_shows_the_state_of_the_self_check() {
-        let dir = std::env::temp_dir().join(format!("dictate-status-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-status-{}", std::process::id())));
         std::fs::create_dir_all(&dir).unwrap();
         let vad = dir.join("ggml-silero-v5.1.2.bin");
         std::fs::File::create(&vad).unwrap().set_len(models::find("silero-v5.1.2").unwrap().files[0].size).unwrap();
@@ -793,13 +864,11 @@ mod tests {
         // Eine fehlende Datei bleibt „Not installed“, was der Stand auch sagt
         verify.insert("silero-v5.1.2", Verify::Pending);
         assert_eq!(verification_status(&dir.join("gone.bin"), &verify), "Not installed");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn model_fields_show_the_real_state_of_the_configured_value() {
-        let dir = std::env::temp_dir().join(format!("dictate-field-line-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-field-line-{}", std::process::id())));
         let parakeet = dir.join("parakeet-folder");
         std::fs::create_dir_all(&parakeet).unwrap();
         let vad = dir.join("ggml-silero-v5.1.2.bin");
@@ -827,13 +896,11 @@ mod tests {
             assert!(!model_field_line(&tilde, &vad, false, false, &none).unwrap().contains("built-in default"));
         }
         assert_eq!(model_field_line("  ", &vad, false, false, &none), None);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn capability_hints_reflect_whisper_and_parakeet() {
-        let dir = std::env::temp_dir().join(format!("dictate-caps-ui-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-caps-ui-{}", std::process::id())));
         let parakeet = dir.join("parakeet-folder");
         std::fs::create_dir_all(&parakeet).unwrap();
         let whisper = dir.join("ggml-large-v3-turbo-q5_0.bin");
@@ -848,6 +915,7 @@ mod tests {
         assert_eq!(vocabulary_terms_hint(&w, false, false), "Names and jargon. They go to the recognizer as a hint.");
         assert!(vocabulary_terms_hint(&w, false, true).contains("not used by profiles with Parakeet"));
         assert!(!initial_prompt_hint(&w).contains("Not used"));
+        assert!(!command_prompt_hint(&w).contains("Not used"));
         assert!(!beam_size_hint(&w).contains("Not used"));
 
         // Parakeet: surfaces "detected automatically" and "not used by this model".
@@ -863,9 +931,8 @@ mod tests {
         assert!(vocabulary_terms_hint(&p, false, false).to_ascii_lowercase().contains("not used by this model"));
         assert!(vocabulary_terms_hint(&p, true, false).contains("Whisper"));
         assert!(initial_prompt_hint(&p).to_ascii_lowercase().contains("not used by this model"));
+        assert!(command_prompt_hint(&p).to_ascii_lowercase().contains("not used by this model"));
         assert!(beam_size_hint(&p).to_ascii_lowercase().contains("not used by this model"));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

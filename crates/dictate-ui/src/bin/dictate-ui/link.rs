@@ -36,17 +36,17 @@ use crate::ui::ctl::{self, UiCmd};
 use crate::ui::hold::DaemonCmd;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
 /// Nachricht an den Hauptthread
 pub enum Msg {
     Event(Event),
-    /// Verbindung zum Daemon steht (`subscribe` gesendet)
-    Connected,
     Disconnected,
     /// `max_listen_s` des Daemons
     Limit(u64),
@@ -56,6 +56,9 @@ pub enum Msg {
     OutputDone {
         id: u64,
         done: crate::output::Done,
+        written_window: Option<u64>,
+        /// Something of the job was sent to the window ([`crate::output`], `began`)
+        began: bool,
     },
     /// Ausgabe-Thread: Hinweis im Overlay
     OutputNotice(String, crate::ui::view::NoticeKind),
@@ -78,24 +81,21 @@ pub enum Msg {
     },
     /// SIGTERM, SIGINT oder SIGHUP: geordnet beenden
     Quit,
-    /// Textaktionen: Antworten des Daemons und gemerkter Fokus (`act.rs`)
-    Act(crate::act::ActMsg),
-    /// Diagnose: Zwischenzeilen und Antworten des Daemons (`diag.rs`)
-    Diag(crate::diag::DiagMsg),
+    ChildExited(u32),
+    /// The panels of earlier overlays have ended (`scopes.rs`): the panel that was asked for may open
+    OpenPanel,
+    TicketExpired(u32),
+    WindowDeadline(u64),
     /// Medien pausieren: Zeitgeber und Ergebnisse der Bus-Aufrufe (`mpris.rs`)
     Media(crate::mpris::MediaMsg),
-    /// Befehlspalette: Öffnen, Antworten des Daemons, Ergebnis der Ausführung (`pal.rs`)
-    Pal(crate::pal::PalMsg),
-    /// `palette.timeout_ms` des Daemons (Frist von `pal_ask`, beim Verbinden und nach jeder Änderung der Config)
-    PalAskTimeout(u64),
-    /// Boot-Hinweis: Antwort auf `diag_boot_hint` (`diag::boot_hint`, Hilfsthread)
+    /// Boot-Hinweis: Antwort auf `diag_boot_hint` (`diagnose::boot_hint`, Hilfsthread)
     BootHint(crate::ui::boot_hint::Answer),
     /// Klick auf einen anklickbaren Hinweis im Overlay (Modell- oder Boot-Hinweis)
     OverlayClick,
-    /// Textaktionen: Eingaben im Panel (`panel.rs`)
-    Panel(crate::panel::UiEv),
     /// Sperr-Erkennung über logind (`lock.rs`)
     Lock(crate::lock::LockEv),
+    /// The panel session on this control socket (`panel_link.rs`, block 9c-2b)
+    Link(crate::panel_link::LinkMsg),
     /// Tastaturen für das Halten Nummer `gen` sind offen (im Hilfsthread geöffnet)
     Keys {
         gen: u64,
@@ -106,7 +106,7 @@ pub enum Msg {
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Eine Anfrage, eine Antwortzeile; `Ok(None)`: kein Daemon
-fn request(sock: &Path, req: &Request) -> anyhow::Result<Option<Reply>> {
+pub fn request(sock: &Path, req: &Request) -> anyhow::Result<Option<Reply>> {
     let Some(mut s) = connect(sock)? else { return Ok(None) };
     request_on(&mut s, req).map(Some)
 }
@@ -133,11 +133,36 @@ fn with_app(c: DaemonCmd) -> Request {
     }
 }
 
-fn window_capture(sock: &Path, cmd: DaemonCmd) -> anyhow::Result<Option<Reply>> {
-    let Some(mut s) = connect(sock)? else { return Ok(None) };
+/// A separate command connection can reach a restarted service before its event stream is ready.
+/// Wake the listener on demand, but never start a delayed recording once the shortcut has been released.
+pub struct Subscription {
+    peer: Arc<AtomicU32>,
+    listener: std::thread::Thread,
+}
+
+impl Subscription {
+    fn connect(&self, sock: &Path) -> anyhow::Result<Option<UnixStream>> {
+        let pid = self.peer.load(Ordering::Acquire);
+        if pid != 0 {
+            let Some(s) = connect(sock)? else { return Ok(None) };
+            if dictate_socket::peer_pid(&s)? == pid && self.peer.load(Ordering::Acquire) == pid {
+                return Ok(Some(s));
+            }
+        }
+        self.listener.unpark();
+        anyhow::bail!("Reconnecting to the dictation service. Try again in a moment.")
+    }
+}
+
+fn capture(sock: &Path, cmd: DaemonCmd, target: Target, events: &Subscription) -> anyhow::Result<Option<Reply>> {
+    let Some(mut s) = events.connect(sock)? else { return Ok(None) };
+    if target == Target::Palette {
+        return request_on(&mut s, &Request::PaletteVoice { toggle: cmd == DaemonCmd::Toggle, app: None }).map(Some);
+    }
     let reply = request_on(&mut s, &Request::WindowCapture { toggle: cmd == DaemonCmd::Toggle })?;
     if reply.error.as_deref().is_some_and(|err| matches!(err, "unknown command: window_start" | "unknown command: window_toggle")) {
-        return request(sock, &with_app(cmd));
+        let Some(mut legacy) = events.connect(sock)? else { return Ok(None) };
+        return request_on(&mut legacy, &with_app(cmd)).map(Some);
     }
     if reply.ok && reply.extra.get("focus_pending").and_then(|v| v.as_bool()) == Some(true) {
         // Keep Stop/Cancel on the command thread even while niri is answering.
@@ -204,7 +229,7 @@ pub struct Commander {
 }
 
 impl Commander {
-    pub fn spawn(sock: PathBuf, back: async_channel::Sender<Msg>) -> Commander {
+    pub fn spawn(sock: PathBuf, back: async_channel::Sender<Msg>, events: Subscription) -> Commander {
         let (tx, rx) = std::sync::mpsc::channel::<(DaemonCmd, Target, u64)>();
         std::thread::Builder::new()
             .name("daemon-cmd".into())
@@ -217,11 +242,8 @@ impl Commander {
                     if matches!(c, DaemonCmd::Start | DaemonCmd::Toggle) {
                         debug!(target: "dictate_capture", stage = "ui_daemon_request", seq);
                     }
-                    let result = match (c, target) {
-                        (DaemonCmd::Start | DaemonCmd::Toggle, Target::Palette) => {
-                            request(&sock, &Request::PaletteVoice { toggle: c == DaemonCmd::Toggle, app: None })
-                        }
-                        (DaemonCmd::Start | DaemonCmd::Toggle, Target::Window) => window_capture(&sock, c),
+                    let result = match c {
+                        DaemonCmd::Start | DaemonCmd::Toggle => capture(&sock, c, target, &events),
                         _ => request(&sock, &daemon_request(c)),
                     };
                     let (msg, model_missing, profile) = match result {
@@ -269,8 +291,10 @@ impl Commander {
 
 /// Events des Daemons: verbinden, `subscribe`, Zeilen lesen; bei Verbindungsende neu mit Wartezeit 1 s bis 30 s
 /// (wie `start_listener` in `init.lua`)
-pub fn spawn_listener(sock: PathBuf, tx: async_channel::Sender<Msg>) {
-    std::thread::Builder::new()
+pub fn spawn_listener(sock: PathBuf, tx: async_channel::Sender<Msg>) -> Subscription {
+    let peer = Arc::new(AtomicU32::new(0));
+    let subscribed = peer.clone();
+    let worker = std::thread::Builder::new()
         .name("daemon-events".into())
         .spawn(move || {
             let mut backoff = Duration::from_secs(1);
@@ -281,17 +305,19 @@ pub fn spawn_listener(sock: PathBuf, tx: async_channel::Sender<Msg>) {
                     Ok(Some(mut s)) => {
                         send_config(&sock, &tx);
                         if writeln!(s, "{}", Request::Subscribe.to_line()).is_ok() {
-                            info!("connected to the daemon at {}", sock.display());
-                            up = true;
-                            if tx.send_blocking(Msg::Connected).is_err() {
-                                return;
-                            }
+                            let pid = dictate_socket::peer_pid(&s).unwrap_or_default();
                             for line in BufReader::new(s).lines() {
                                 let Ok(line) = line else { break };
                                 // Antwortzeile auf `subscribe` und unbekannte Zeilen überspringen
                                 let Ok(ev) = serde_json::from_str::<Event>(&line) else { continue };
                                 // `terminals` kommt beim Abonnieren und nach jeder Änderung der Config: dann auch die
                                 // Einstellungen der Ausgabe neu holen
+                                // The initial state, not the write of the request, confirms registration.
+                                if !up && matches!(ev, Event::State { .. }) {
+                                    up = true;
+                                    subscribed.store(pid, Ordering::Release);
+                                    info!("connected to the daemon at {}", sock.display());
+                                }
                                 let changed = matches!(ev, Event::Terminals { .. });
                                 if tx.send_blocking(Msg::Event(ev)).is_err() {
                                     return;
@@ -309,13 +335,14 @@ pub fn spawn_listener(sock: PathBuf, tx: async_channel::Sender<Msg>) {
                     Err(e) => warn!("daemon socket: {e:#}"),
                 }
                 if up {
+                    subscribed.store(0, Ordering::Release);
                     up = false;
                     info!("lost the daemon connection");
                     if tx.send_blocking(Msg::Disconnected).is_err() {
                         return;
                     }
                 }
-                std::thread::sleep(backoff);
+                std::thread::park_timeout(backoff);
                 backoff = (backoff * 2).min(Duration::from_secs(30));
                 if tx.is_closed() {
                     return;
@@ -323,6 +350,7 @@ pub fn spawn_listener(sock: PathBuf, tx: async_channel::Sender<Msg>) {
             }
         })
         .expect("thread");
+    Subscription { peer, listener: worker.thread().clone() }
 }
 
 /// `get_config`: Höchstdauer und Einstellungen der Ausgabe an den Hauptthread (ein älterer Daemon ohne die neuen
@@ -335,9 +363,6 @@ fn send_config(sock: &Path, tx: &async_channel::Sender<Msg>) {
                 let _ = tx.send_blocking(Msg::Limit(n));
             }
             let _ = tx.send_blocking(Msg::OutCfg(crate::ui::output::OutCfg::from_config_json(c)));
-            if let Some(ms) = c["palette"]["timeout_ms"].as_u64() {
-                let _ = tx.send_blocking(Msg::PalAskTimeout(ms));
-            }
             if let Some(ready) = r.extra.get("model_ready").and_then(|v| v.as_bool()) {
                 let hint = r.extra.get("model_hint").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_string);
                 let _ = tx.send_blocking(Msg::ModelReady { ready, hint });
@@ -407,11 +432,20 @@ impl CtlServer {
                         let _ = writeln!(&s, "error {}", protocol::peer::REFUSED);
                         continue;
                     }
-                    let mut line = String::new();
-                    if BufReader::new(&s).take(256).read_line(&mut line).is_err() {
+                    let Some((mut line, too_long)) = first_line(&s, FIRST_LINE_MAX, ctl::TIMEOUT) else { continue };
+                    // a JSON line is a request of a panel (only `panel_open` starts a session, block 9c-2b). The bytes
+                    // after the first line stay in the socket for the reader of the session
+                    if line.starts_with('{') {
+                        if too_long {
+                            let _ = dictate_socket::server::write_line(&s, &dictate_socket::server::err(dictate_socket::panel::NO_SESSION));
+                            dictate_guard::wipe(&mut line);
+                        } else {
+                            crate::panel_link::accept(s, &mut line, &tx);
+                        }
                         continue;
                     }
                     let (cmd, mut reply) = ctl::answer(&line);
+                    dictate_guard::wipe(&mut line);
                     if let Some(c) = cmd {
                         if matches!(c, UiCmd::Hold | UiCmd::Toggle) {
                             debug!(target: "dictate_capture", stage = "ui_hotkey_ipc");
@@ -425,6 +459,56 @@ impl CtlServer {
             })
             .map_err(|e| e.to_string())?;
         Ok(CtlServer { path, _lock: lock })
+    }
+}
+
+/// The longest first line of a connection to the control socket, with its newline, in bytes: a command of the shortcuts
+/// is a few bytes, and the `panel_open` of a panel program is about 50 bytes plus the one-time secret that block 9c-2b-2
+/// adds (at most 256 bytes of printable ASCII, so that nothing needs escaping). A longer line is cut at this length: a
+/// panel program gets `no panel session`, a command an error. Further lines of a session are limited by
+/// `dictate_socket::server::MAX_LINE` (1 MiB)
+pub const FIRST_LINE_MAX: usize = 1024;
+
+/// The first line of `s` (with its newline) or what came before the end of the connection, at most `max` bytes, within
+/// `within` in all, and whether it was cut at `max`; `None` if the line did not end in time (or the connection broke) or
+/// it is no UTF-8 text. Read byte by byte, so that nothing after the newline is taken from the socket (a panel that sends `read` right after `panel_open` is served by the session's
+/// reader) and no buffer outlives the line; the bytes are wiped here when they are no line, the caller wipes the string.
+fn first_line(s: &UnixStream, max: usize, within: Duration) -> Option<(String, bool)> {
+    let deadline = Instant::now() + within;
+    let mut bytes = Vec::with_capacity(max);
+    let mut byte = [0u8; 1];
+    let complete = loop {
+        if bytes.len() >= max {
+            break true;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || s.set_read_timeout(Some(left)).is_err() {
+            break false;
+        }
+        match (&*s).read(&mut byte) {
+            Ok(0) => break !bytes.is_empty(),
+            Ok(_) => {
+                bytes.push(byte[0]);
+                if byte[0] == b'\n' {
+                    break true;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break false,
+        }
+    };
+    if !complete {
+        dictate_guard::wipe_bytes(&mut bytes);
+        return None;
+    }
+    // cut at `max` without its newline: too long (a line that ends at the end of the connection is no longer than `max`)
+    let too_long = bytes.len() >= max && bytes.last() != Some(&b'\n');
+    match String::from_utf8(bytes) {
+        Ok(line) => Some((line, too_long)),
+        Err(e) => {
+            dictate_guard::wipe_bytes(&mut e.into_bytes());
+            None
+        }
     }
 }
 
@@ -446,14 +530,14 @@ pub fn cancel_on_exit() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
 
     /// The control socket of the overlay executes no command of another uid (re-check of block 8): the server serves
     /// only another uid than the one of this test, so the command of the test counts as one of another user. The socket
     /// has mode 0600 in a directory of mode 0700.
     #[test]
     fn a_command_of_another_user_is_refused_and_not_executed() {
-        let dir = std::env::temp_dir().join(format!("dictate-ui-ctl-other-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-ui-ctl-other-{}", std::process::id())));
         let path = dir.join("ui.sock");
         let (tx, rx) = async_channel::unbounded::<Msg>();
         let server = CtlServer::bind_for(path.clone(), tx, protocol::peer::own_uid().wrapping_add(1)).unwrap();
@@ -464,14 +548,12 @@ mod tests {
         assert_eq!(sent, ctl::Sent::Refused(protocol::peer::REFUSED.to_string()));
         assert!(rx.try_recv().is_err(), "a refused command must not reach the main thread");
         drop(server);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Only a stale socket at the path is replaced (review of block 9a, N3): a file or a link there is an error and stays.
     #[test]
     fn a_file_at_the_control_socket_path_is_never_removed() {
-        let dir = std::env::temp_dir().join(format!("dictate-ui-ctl-file-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-ui-ctl-file-{}", std::process::id())));
         protocol::peer::private_dir(&dir).unwrap();
         let file = dir.join("ui.sock");
         std::fs::write(&file, "data").unwrap();
@@ -489,6 +571,21 @@ mod tests {
         drop(UnixListener::bind(&stale).unwrap());
         let (tx, _rx) = async_channel::unbounded::<Msg>();
         drop(CtlServer::bind(stale.clone(), tx).unwrap());
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn regression_start_needs_subscription() {
+        let dir = TestDir::new("ui-subscribe");
+        let path = dir.join("server.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let (tx, rx) = async_channel::unbounded();
+        let events = Subscription { peer: Arc::new(AtomicU32::new(0)), listener: std::thread::current() };
+        let cmd = Commander::spawn(path, tx, events);
+        cmd.send(DaemonCmd::Start);
+        drop(cmd);
+        let events: Vec<_> = std::iter::from_fn(|| rx.recv_blocking().ok()).collect();
+        listener.set_nonblocking(true).unwrap();
+        assert!(listener.accept().is_err());
+        assert!(matches!(events.as_slice(), [Msg::Failed { cmd: DaemonCmd::Start, .. }]));
     }
 }

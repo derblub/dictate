@@ -1,0 +1,29 @@
+# Copyright (C) 2026 Daniel Kurdoghlian
+# Pushing Pixels, Vienna <https://pushingpixels.at>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "dictate-actions-settings"
+description = "Settings window of dictate-actions (egui), opened by dictate-actions settings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# the catalogue of the actions and the modes of the AI settings
+dictate-ai-config = { path = "../dictate-ai-config" }
+dictate-config-files = { path = "../dictate-config-files" }
+dictate-egui-kit = { path = "../dictate-egui-kit" }
+# the kinds of secrets that the page names, and the panic hook without content
+dictate-guard = { path = "../dictate-guard" }
+# no core dump of the window
+dictate-socket = { path = "../dictate-socket" }
+# reads and checks the settings as dictate-actions does
+dictate-tool-config = { path = "../dictate-tool-config" }
+dictate-tool-window = { path = "../dictate-tool-window" }
+serde_json = "1"
+egui = { version = "0.38", default-features = false }
+
+[dev-dependencies]
+dictate-tool-window = { path = "../dictate-tool-window", features = ["testing"] }

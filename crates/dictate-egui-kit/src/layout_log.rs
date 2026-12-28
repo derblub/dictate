@@ -31,7 +31,7 @@
 //!
 //! Zeile: `dictate-settings: layout <id> <x> <y> <w> <h> visible|hidden`, Koordinaten in logischen Pixeln relativ zur
 //! linken oberen Ecke des Fensterinhalts (egui-Punkte; `tests/gui/lib.sh` rechnet wie bisher in diese Koordinaten),
-//! `visible`, wenn das Element ganz im sichtbaren Ausschnitt seines Bereichs liegt (sonst muss der Test erst scrollen).
+//! `visible`, wenn das Element ganz im sichtbaren Ausschnitt seines Bereichs liegt (auf einen halben Punkt genau; sonst muss der Test erst scrollen).
 //! Verschwindet ein Element, folgt `dictate-settings: layout <id> gone`. Geschrieben wird nur, was sich gegenüber dem
 //! vorigen Frame geändert hat; ohne `DICTATE_DEBUG` kostet [`note`] nur eine Abfrage.
 //!
@@ -56,10 +56,23 @@ struct Log {
     now: BTreeMap<String, Spot>,
     /// zuletzt geschrieben
     last: BTreeMap<String, Spot>,
+    /// the named element with the keyboard focus, in this frame and as written last
+    focus: (Option<String>, Option<String>),
 }
 
 thread_local! {
     static LOG: RefCell<Log> = RefCell::new(Log::default());
+}
+
+static PROGRAM: OnceLock<&'static str> = OnceLock::new();
+
+/// Names the program in the lines of the kit on stderr (once, before the window opens); without it `dictate-settings`.
+pub fn set_program(name: &'static str) {
+    let _ = PROGRAM.set(name);
+}
+
+pub fn program() -> &'static str {
+    PROGRAM.get().copied().unwrap_or("dictate-settings")
 }
 
 fn enabled() -> bool {
@@ -72,9 +85,14 @@ pub fn note(ui: &Ui, id: impl FnOnce() -> String, resp: &Response) {
     if !enabled() {
         return;
     }
-    let spot = Spot { rect: resp.rect, visible: ui.clip_rect().contains_rect(resp.rect) };
+    // half a point: egui rounds text to whole pixels, but not the area that it stands in
+    let spot = Spot { rect: resp.rect, visible: ui.clip_rect().expand(0.5).contains_rect(resp.rect) };
     LOG.with(|l| {
-        l.borrow_mut().now.insert(id(), spot);
+        let (mut l, id) = (l.borrow_mut(), id());
+        if resp.has_focus() {
+            l.focus.0 = Some(id.clone());
+        }
+        l.now.insert(id, spot);
     });
 }
 
@@ -87,9 +105,14 @@ pub fn flush() {
         let mut l = l.borrow_mut();
         let now = std::mem::take(&mut l.now);
         for line in diff(&l.last, &now) {
-            eprintln!("dictate-settings: layout {line}");
+            eprintln!("{}: layout {line}", program());
         }
         l.last = now;
+        let focus = l.focus.0.take();
+        if focus != l.focus.1 {
+            eprintln!("{}: focus {}", program(), focus.as_deref().unwrap_or("-"));
+            l.focus.1 = focus;
+        }
     });
 }
 

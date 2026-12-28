@@ -24,29 +24,12 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
+use crate::config::limits;
 use crate::gui::pages::model as model_page;
 use crate::gui::theme::*;
-use crate::gui::{layout_log, widgets::*, App};
+use crate::gui::{layout_log, split, widgets::*, App};
 use dictate_models::Engine;
 use egui::Ui;
-
-/// Sprachen zur Auswahl (Code, englischer Name); auch für die Antwortsprache der Textaktionen.
-pub const LANGUAGES: [(&str, &str); 14] = [
-    ("de", "German"),
-    ("en", "English"),
-    ("fr", "French"),
-    ("es", "Spanish"),
-    ("it", "Italian"),
-    ("nl", "Dutch"),
-    ("pl", "Polish"),
-    ("pt", "Portuguese"),
-    ("cs", "Czech"),
-    ("sv", "Swedish"),
-    ("tr", "Turkish"),
-    ("ru", "Russian"),
-    ("uk", "Ukrainian"),
-    ("auto", "Detect automatically"),
-];
 
 /// Alle Kürzel aus `niri/dictate-binds.kdl` in derselben Reihenfolge (Lesart L47, Test `shortcuts_match_the_kdl`)
 const SHORTCUTS: [(&str, &str); 8] = [
@@ -60,9 +43,22 @@ const SHORTCUTS: [(&str, &str); 8] = [
     ("Mod+Alt+Space", "Command palette"),
 ];
 
+/// Hint of General › Region.
+const REGION_HINT: &str = "Quotes, numbers, amounts, times and the spelling of the dictated text. Switzerland writes ss instead of ß in every language, German dictation uses « » and amounts like CHF 1'200.50 there; Austria and Switzerland add their own command words (\"Beistrich\"). Automatic follows the formats of the system locale (LC_ALL, LC_MONETARY, LANG: de_AT, de_CH); without a German locale the time zone decides (Europe/Vienna is Austria, Europe/Zurich and Europe/Vaduz are Switzerland), otherwise Germany. The service uses its own environment, normally the same.";
+
+/// Options of General › Region; `Automatic` names the region the system gives (locale, then time zone).
+fn region_options(auto_region: &str) -> Vec<(String, String)> {
+    let choices = [("DE", "Germany"), ("AT", "Austria"), ("CH", "Switzerland")];
+    let region = choices.iter().find(|(code, _)| *code == auto_region).map_or("Germany", |(_, name)| *name);
+    let mut opts = vec![("auto".to_owned(), format!("Automatic (this window: {region})"))];
+    opts.extend(choices.map(|(code, name)| (code.to_owned(), format!("{name} ({code})"))));
+    opts
+}
+
 pub fn show(app: &mut App, ui: &mut Ui) {
     page_header(ui, "General", "Language and typing. Everything else lives on its own page.");
     let (e_lang, e_delay, e_support) = (app.err("language"), app.err("typing.delay_ms"), app.err("support_url"));
+    let e_region = app.err("region");
     let (e_output, e_kb) = (app.err("typing.output"), app.err_under("typing.keyboard_only_app_ids"));
     let bad_kb = app.err_index("typing.keyboard_only_app_ids");
     let profile_uses_whisper = model_page::any_profile_uses_engine(&app.edited, Engine::Whisper);
@@ -77,11 +73,16 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         field(ui, "Spoken language", Some(lang_hint), e_lang.as_deref(), |ui, e| {
             combo(ui, "lang", &mut s.language, &opts, 360.0, e);
         });
+        // The locale and the time zone do not change while the window is open: read them once
+        let region_opts = region_options(&crate::config::defaults().region);
+        field(ui, "Region", Some(REGION_HINT), e_region.as_deref(), |ui, e| {
+            combo(ui, "region", &mut s.region, &region_opts, 360.0, e);
+        });
     });
 
     group(ui, "Typing", |ui| {
         field(ui, "Delay between keystrokes", Some("Raise it if an app drops characters."), e_delay.as_deref(), |ui, e| {
-            number(ui, &mut s.typing.delay_ms, 0, 500, " ms", e);
+            number(ui, &mut s.typing.delay_ms, limits::TYPING_DELAY_MS, " ms", e);
         });
         field(ui, "Space after each dictation", None, None, |ui, _| {
             toggle(ui, &mut s.typing.trailing_space, "Add a space", "No space");
@@ -141,7 +142,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     });
 
     group(ui, "File", |ui| {
-        ui.label(mono(app.config_path.display().to_string()));
+        ui.label(mono(crate::config::ConfigSet::of(&app.config_path).dictation_file().display().to_string()));
+        split::show(app, ui);
     });
 }
 

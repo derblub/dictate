@@ -13,7 +13,8 @@
 # Diagnose-Panel samt Boot-Hinweis (W4, tests/wayland/diagnose.sh), die Befehlspalette (W5, tests/wayland/palette.sh:
 # Kandidaten, Ausführen gegen die Fake-Programme, confirm, KI, Stimme ins Panel, Übergaben an die anderen Panels) und
 # die Sperre aller Panels
-# (tests/wayland/lock.sh) gegen ein falsches logind auf dem privaten System-Bus aus harness.sh, zuletzt das Abmelden aus
+# (tests/wayland/lock.sh) gegen ein falsches logind auf dem privaten System-Bus aus harness.sh, die eigenen systemd-Scopes der
+# Panels in einem privaten User-Manager (tests/wayland/scope.sh), zuletzt das Abmelden aus
 # der Palette (tests/wayland/logout.sh, beendet das verschachtelte niri).
 #
 # Isolation: tests/wayland/nested/harness.sh (eigener Laufzeitordner unter $DICTATE_TEST_ROOT/wl-run, nie die echte
@@ -30,7 +31,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 UI="$ROOT/target/release/dictate-ui"
-[[ -x $UI && -x $ROOT/target/release/dictate-hotkey ]] || { echo "FAILED: dictate-ui or dictate-hotkey is not built"; exit 1; }
+[[ -x $ROOT/target/release/dictate-actions-panel && -x $ROOT/target/release/dictate-actions && -x $ROOT/target/release/dictate-palette && -x $ROOT/target/release/dictate-palette-panel && -x $ROOT/target/release/dictate-diagnose && -x $ROOT/target/release/dictate-diagnose-panel && -x $UI && -x $ROOT/target/release/dictate-hotkey ]] || { echo "FAILED: dictate-ui or dictate-hotkey is not built"; exit 1; }
 [[ -x $HERE/nested/target/debug/nested-inject && -x $HERE/nested/target/debug/nested-clip ]] || { echo "FAILED: injector/clip not built (tests/wayland/nested)"; exit 1; }
 
 # shellcheck source=nested/harness.sh
@@ -69,7 +70,7 @@ trap 'echo interrupted; exit 130' INT TERM
 
 # niri startet die Programme der Kürzel mit seiner Umgebung: dictate-ui aus dem Build zuerst im PATH
 export PATH="$ROOT/target/release:$PATH"
-unset DICTATE_SOCKET DICTATE_UI_SOCKET DICTATE_PALETTE
+unset DICTATE_ACTIONS_SOCKET DICTATE_SOCKET DICTATE_UI_SOCKET DICTATE_PALETTE DICTATE_PALETTE_SOCKET DICTATE_DIAGNOSE_SOCKET
 export NESTED_MODE=2600x1462 # 1600x900 logisch bei 1,625
 # xwayland-satellite für xterm (W2); Mod+Q legt eine Marke an (Positivkontrolle: löst eine virtuelle Taste kein Kürzel aus?)
 export NESTED_XWAYLAND=1
@@ -102,6 +103,9 @@ chmod 700 "$NESTED_RT/dictate"
 # Standardpfade im eigenen Laufzeitordner: $XDG_RUNTIME_DIR/dictate/control.sock (Daemon) und …/ui.sock
 python3 "$HERE/mock_daemon.py" "$NESTED_RT/dictate/control.sock" "$MOCK_LOG" 120 >"$D/mock-out.log" 2>&1 &
 MOCK_PID=$!
+nested_wait 5 test -S "$NESTED_RT/dictate-actions.sock" || { echo "FAILED: mock actions service"; exit 1; }
+nested_wait 5 test -S "$NESTED_RT/dictate-palette.sock" || { echo "FAILED: mock palette service"; exit 1; }
+nested_wait 5 test -S "$NESTED_RT/dictate-diagnose.sock" || { echo "FAILED: mock diagnosis service"; exit 1; }
 nested_wait 5 test -S "$NESTED_RT/dictate/control.sock" || { echo "FAILED: mock daemon"; exit 1; }
 # Falsches logind auf dem privaten System-Bus (tests/wayland/fake-logind belegt den Namen auf „seinem“ Session-Bus):
 # eigene Sitzung _32 (Nummer 2, "auto"), fremde _33; GetSession-Aufrufe in logind.calls
@@ -147,7 +151,9 @@ img = Image.open(sys.argv[1]).convert("RGB")
 s, ox, oy = float(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
 ar, ag, ab = (int(sys.argv[5][i:i + 2], 16) for i in (0, 2, 4))
 lum = lambda p: 0.3 * p[0] + 0.59 * p[1] + 0.11 * p[2]
-inside = img.getpixel((round(ox * s), round(oy * s)))
+# Sample a 3x3 patch left of the pointer hotspot after click-through.
+cx, cy = round(ox * s) - 6, round(oy * s)
+inside = sorted(lum(img.getpixel((cx + dx, cy + dy))) for dx in (-1, 0, 1) for dy in (-1, 0, 1))[4]
 outside = img.getpixel((round(ox * s), round(300 * s)))
 teal = 0
 for y in range(round((oy - 60) * s), round((oy + 35) * s)):
@@ -156,7 +162,7 @@ for y in range(round((oy - 60) * s), round((oy + 35) * s)):
         if abs(r - ar) < 30 and abs(g - ag) < 30 and abs(b - ab) < 30:
             teal += 1
 print(f"inside={inside} outside={outside} accent_px={teal}")
-sys.exit(0 if lum(inside) < 110 and lum(outside) > 150 and teal > 20 else 1)
+sys.exit(0 if inside < 110 and lum(outside) > 150 and teal > 20 else 1)
 PY
 }
 
@@ -179,7 +185,7 @@ mkdir -p "$FAKES"
 for f in loginctl noctalia playerctl xdg-open rofi copyq bemoji kitty claude sh dictate-settings dictate-fake-app; do
     make_fake "$f"
 done
-# das automatisch gewählte Terminal (alacritty vor kitty, `ui::pal_exec::TERMINALS`) schreibt dazu seinen Arbeitsordner:
+# das automatisch gewählte Terminal (alacritty vor kitty, `dictate_palette_panel::pal_exec::TERMINALS`) schreibt dazu seinen Arbeitsordner:
 # „Projekt öffnen“ startet es über `env -C <Projektordner>`
 make_fake alacritty "echo \"alacritty-cwd [\$(pwd)]\" >>'$FAKE_LOG'"
 # pactl liest die Lautstärke aus einer Datei (die Palette hebt höchstens bis 100 %); systemctl suspend scheitert wie auf blub
@@ -205,12 +211,14 @@ if [[ -n ${DICTATE_UI_UNDER_UNIT:-} ]]; then
 fi
 start_ui() {
     # NIRI_SOCKET wie live (der User-Manager hat ihn): nur der verschachtelte Socket im eigenen Laufzeitordner
-    nested_spawn ui env DICTATE_LOG=dictate_ui=debug,info NIRI_SOCKET="$NESTED_NIRI_SOCKET" XDG_SESSION_ID="${UI_SESSION_ID:-2}" DBUS_SYSTEM_BUS_ADDRESS="${UI_SYSBUS:-$DBUS_SYSTEM_BUS_ADDRESS}" DBUS_SESSION_BUS_ADDRESS="${UI_SESSBUS:-disabled:}" "${UI_UNDER[@]}" "$UI" run --fake-keys "$KEYS" --fake-programs "$FAKES" ${UI_BOOT_MS:+--boot-hint-ms "$UI_BOOT_MS"}
+    nested_spawn ui env DICTATE_LOG=dictate_ui=debug,dictate_actions_panel=debug,dictate_palette_panel=debug,dictate_diagnose_panel=debug,dictate_gtk_panel=debug,info NIRI_SOCKET="${UI_NIRI_SOCKET:-$NESTED_NIRI_SOCKET}" XDG_SESSION_ID="${UI_SESSION_ID:-2}" DBUS_SYSTEM_BUS_ADDRESS="${UI_SYSBUS:-$DBUS_SYSTEM_BUS_ADDRESS}" DBUS_SESSION_BUS_ADDRESS="${UI_SESSBUS:-disabled:}" "${UI_UNDER[@]}" "$UI" run --fake-keys "$KEYS" --fake-programs "$FAKES" ${UI_BOOT_MS:+--boot-hint-ms "$UI_BOOT_MS"}
     UI_PID=$NESTED_LAST_PID
     nested_wait 10 test -S "$NESTED_RT/dictate/ui.sock" || return 1
-    # nur mit den Fakes weiter (die Zeile kommt vor dem Steuer-Socket)
-    grep -q "palette programs only from $FAKES (test mode)" "$D/ui.log" || { echo "FAILED: dictate-ui without fake programs"; return 1; }
+    # nur mit den Fakes weiter (die Zeile kommt vor dem Steuer-Socket; after a crash the old socket is still there)
+    nested_wait 10 grep -q "palette programs only from $FAKES (test mode)" "$D/ui.log" || { echo "FAILED: dictate-ui without fake programs"; return 1; }
 }
+# shellcheck source=unit.sh
+source "$HERE/unit.sh"
 start_ui || { echo "FAILED: dictate-ui did not start"; cat "$UI_LOG"; exit 1; }
 UI_LOG=$D/ui.log
 nested_wait 5 grep -q 'connected to the daemon' "$UI_LOG" || bad "ui connects to the daemon"
@@ -337,6 +345,10 @@ check "first instance keeps its socket" test -S "$NESTED_RT/dictate/ui.sock"
 # shellcheck source=output.sh
 source "$HERE/output.sh"
 
+# --- 20b. Reihenfolge mehrzeiliger Texte bei später Antwort von niri und beschäftigtem Feld -------------------------
+# shellcheck source=order.sh
+source "$HERE/order.sh"
+
 # --- 21.–26. Textaktionen (W3) ---------------------------------------------------------------------------------
 # shellcheck source=actions.sh
 source "$HERE/actions.sh"
@@ -352,6 +364,10 @@ source "$HERE/palette.sh"
 # --- 27.–33. Sperre (W3c, Diagnose W4, Palette W5) ----------------------------------------------------------------
 # shellcheck source=lock.sh
 source "$HERE/lock.sh"
+
+# --- S1.–S6. Panels in a scope of their own: crash, lock, shortcut, logout ------------------------------------------------
+# shellcheck source=scope.sh
+source "$HERE/scope.sh"
 
 # --- M1.–M12. Medien pausieren (F2) ----------------------------------------------------------------------------------
 # shellcheck source=media.sh
@@ -371,6 +387,11 @@ check "log: no transcript, final text or clipboard content" bash -c "! grep -h -
 check "paste-last: the text never reaches a file of dictate-ui" bash -c "! find '$XDG_STATE_HOME/dictate' '$XDG_CACHE_HOME' '$NESTED_RT/dictate' -type f -print0 2>/dev/null | xargs -0 -r grep -l -e 'Grüße' -e 'Zweite Zeile'"
 # Diagnose (W4): Bericht, Pseudonyme im Klartext, Platzhalter samt Wert, Symptom, pstore-Abbild
 check "log: no report, plain values, symptom or pstore dump" bash -c "! grep -h -e 'diagmarker' -e 'geheimhost' -e 'erika.musterfrau' -e 'musterfrau' -e 'bootet' -e 'nicht check' -e 'Kernel panic' -e 'nvidia_isr' -e 'REDACTED' -e 'host-1' -e 'user-1 ' '$D'/ui*.log"
+# Review of PR 110: the palette's requests came on the palette's socket (the panel and the overlay's `pal_chosen`), none on the
+# daemon's: a fallback to the daemon would count in the shared log of the mock as if nothing had happened
+check "palette: its requests came on dictate-palette.sock, none on the daemon's" bash -c "grep -q 'socket=palette cmd=pal_resolve' '$MOCK_LOG' && grep -q 'socket=palette cmd=pal_chosen' '$MOCK_LOG' && ! grep -q 'socket=control cmd=pal_' '$MOCK_LOG'"
+# Block 11b: the same for the diagnosis: its panel, the boot hint and every `diag_clear` of the overlay ask dictate-diagnose.sock
+check "diagnose: its requests came on dictate-diagnose.sock, none on the daemon's" bash -c "grep -q 'socket=diagnose cmd=diag_collect' '$MOCK_LOG' && grep -q 'socket=diagnose cmd=diag_boot_hint' '$MOCK_LOG' && grep -q 'socket=diagnose cmd=diag_clear' '$MOCK_LOG' && ! grep -q 'socket=control cmd=diag_' '$MOCK_LOG'"
 # Befehlspalette (W5): Eingaben, Anzeige der Kandidaten und Fenstertitel tragen `palmarker` (Absichten wie `reboot` stehen
 # zu Recht im Log), dazu die getippten Wörter als Eingabe
 check "log: no palette input, candidate or window title" bash -c "! grep -h -e 'palmarker' -e 'fakeapp' -e 'from-palette' -e 'Fenster der Palette' '$D'/ui*.log"
@@ -383,5 +404,9 @@ check "log: no input word of the other intents" bash -c "! grep -h -E 'qq(focus|
 grep -h -E 'GTK ready|first frame|shown in' "$D/ui-first.log" | sed 's/^/info /' | head -n 5
 
 echo "---"
+# A silent niri or overlay is mostly a busy machine: say so next to the failures, so that nobody looks for the fault in the command
+if ((fail)) && late=$(cat "$D"/*.log | grep -c -E 'no answer (from niri )?in time'); then
+    echo "hint: $late times \"no answer in time\" in the logs, load $(cut -d' ' -f1-3 /proc/loadavg): the machine was probably too busy, run it again with less load"
+fi
 echo "wayland: $pass ok, $fail failed (logs: $LOGS)"
 ((fail == 0))

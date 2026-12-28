@@ -39,6 +39,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
 
+mod quoted;
+use quoted::{without, Sent};
+
 /// Abbruch-Flag: `true` bricht einen laufenden Aufruf ab (siehe [`call`]).
 pub type CancelFlag = Arc<AtomicBool>;
 
@@ -49,9 +52,6 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// dürfen) gilt als Ausreißer (Modell plaudert statt umzuschreiben). Ausnahme: der Modus `prompt` ([`Shape`]).
 const MAX_GROWTH: usize = 3;
 const MIN_GROWTH_CHARS: usize = 40;
-/// Mindest-Zeitgrenze des Modus `prompt` beim Diktat: Haiku braucht für einen gegliederten Prompt mehrere Sekunden,
-/// die Vorgabe `ai.timeout_ms` (4 s) ist für kurze Korrekturen bemessen. Abbrechen geht wie immer (Mod+Ctrl+e).
-const REFINE_MIN_TIMEOUT_MS: u64 = 20_000;
 
 /// Was die Antwort eines Modus gegenüber der Eingabe darf. Die Modi korrigieren, übersetzen oder formatieren ihre
 /// Eingabe, darum sind Länge und Zeilen eng begrenzt (Schutz gegen ein Modell, das plaudert oder antwortet). Zwei
@@ -60,7 +60,7 @@ const REFINE_MIN_TIMEOUT_MS: u64 = 20_000;
 /// ausgeführt statt umgeschrieben und es kommt der Rohtext). Gilt nach dem Namen, also auch für einen selbst geänderten Prompt dieser Modi.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Shape {
-    /// Neue Zeilenumbrüche erlaubt (sonst werden zusätzliche zu Leerzeichen)
+    /// New line breaks allowed (otherwise only the input's line breaks stay, see [`keep_input_breaks`])
     lines: bool,
     /// `prompt`: Längengrenze [`dictate_ai_config::refine_max_chars`], eigene `max_tokens`, Mindest-Zeitgrenze
     refine: bool,
@@ -93,19 +93,6 @@ impl Shape {
     fn max_tokens(self, len: usize) -> Option<u64> {
         self.refine.then(|| dictate_ai_config::replace_tokens(self.max_chars(len)))
     }
-
-    fn timeout_ms(self, configured: u64) -> u64 {
-        if self.refine {
-            configured.max(REFINE_MIN_TIMEOUT_MS)
-        } else {
-            configured
-        }
-    }
-}
-/// Time limit of a rewrite in `mode` with the settings `cfg` in ms: `ai.timeout_ms`, for the mode `prompt` at least 20 s.
-/// Dictation waits that long plus a margin for the answer of `dictate-text`, which enforces the limit itself.
-pub fn call_timeout_ms(cfg: &AiCfg, mode: &str) -> u64 {
-    shape(mode).timeout_ms(cfg.timeout_ms)
 }
 
 /// Obergrenze für Antworten, die wir lesen
@@ -118,7 +105,8 @@ pub enum AiError {
     /// Vom User abgebrochen (`cancel`); kein Fehler für die Anzeige
     Cancelled,
     /// Fehlerstatus des Servers. `message` ist Servertext (`error.message`, höchstens 300 Zeichen, kann leer sein, bei
-    /// 401/403 immer leer): er darf in Anzeigen des Einstellungsfensters (`ai_test`) stehen, aber in kein Log und in keine
+    /// 401/403 immer leer, ohne Schlüssel und Modell der Anfrage): er darf in Anzeigen des Einstellungsfensters (`ai_test`,
+    /// `ai_models`; dort noch durch den Geheimnisfilter, `dictate-text`) stehen, aber in kein Log und in keine
     /// Antwort oder kein Ereignis, die an einen Client gehen, weil ein Server darin die Eingabe zitieren könnte
     /// ([`AiError::client_text`], [`AiError::event_message`]). Die Lernlogik für Denk- und Werkzeug-Einstellungen liest ihn
     /// weiter.
@@ -610,8 +598,15 @@ pub struct Target {
     pub base: String,
 }
 
+/// No call at all while the settings are lost ([`AiCfg::off`]).
+fn check_on(cfg: &AiCfg) -> Result<(), AiError> {
+    cfg.off.as_ref().map_or(Ok(()), |why| Err(AiError::other(why)))
+}
+
+/// The server of `cfg`. Every call to a provider starts here.
 pub fn resolve(cfg: &AiCfg) -> Result<Target, AiError> {
-    cfg.check_endpoint().map_err(|m| AiError::other(format!("ai.endpoint {m}")))?;
+    check_on(cfg)?;
+    cfg.check_address().map_err(|m| AiError::other(format!("ai.endpoint {m}")))?;
     let (protocol, base) = cfg.resolved();
     Ok(Target { provider: Provider::parse(&protocol)?, base })
 }
@@ -628,18 +623,24 @@ fn read_key(path: &str) -> Result<String, AiError> {
         None => path.into(),
     };
     let full: std::path::PathBuf = full;
-    let meta = std::fs::metadata(&full).map_err(|e| AiError::other(format!("cannot read API key file {}: {e}", full.display())))?;
+    // never the path itself: it may be the key, and a key can begin with a slash like a path
+    const FILE: &str = "the file named in ai.api_key_file";
+    let unreadable = |e: std::io::Error| {
+        let hint = if e.kind() == std::io::ErrorKind::PermissionDenied { "" } else { "; the setting takes the path of the file with the key, not the key" };
+        AiError::other(format!("cannot read {FILE}: {e}{hint}"))
+    };
+    let meta = std::fs::metadata(&full).map_err(unreadable)?;
     if !meta.is_file() {
-        return Err(AiError::other(format!("API key file {} is not a regular file", full.display())));
+        return Err(AiError::other(format!("{FILE} is not a regular file")));
     }
     let mode = meta.permissions().mode() & 0o777;
     if mode & 0o077 != 0 {
-        return Err(AiError::other(format!("API key file {} is accessible by others (mode {mode:04o}), run chmod 600", full.display())));
+        return Err(AiError::other(format!("{FILE} is accessible by others (mode {mode:04o}), run chmod 600 on it")));
     }
-    let key = std::fs::read_to_string(&full).map_err(|e| AiError::other(format!("cannot read API key file {}: {e}", full.display())))?;
+    let key = std::fs::read_to_string(&full).map_err(unreadable)?;
     let key = key.trim().to_string();
     if key.is_empty() {
-        return Err(AiError::other(format!("API key file {} is empty", full.display())));
+        return Err(AiError::other(format!("{FILE} is empty")));
     }
     Ok(key)
 }
@@ -659,7 +660,8 @@ fn key_for(p: Provider, cfg: &AiCfg) -> Result<Option<String>, AiError> {
 // HTTP
 
 /// Fehlertext aus dem Antwortkörper eines HTTP-Fehlers (Anthropic/OpenAI: `error.message`, Ollama: `error`).
-fn error_message(body: &str) -> String {
+/// Without the values `sent`; cut only after that, so that no part of one stays at the end.
+fn error_message(body: &str, sent: &[Sent]) -> String {
     let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     let m = v
         .pointer("/error/message")
@@ -667,7 +669,7 @@ fn error_message(body: &str) -> String {
         .or_else(|| v.get("error").and_then(Value::as_str))
         .or_else(|| v.get("message").and_then(Value::as_str))
         .unwrap_or("");
-    m.chars().take(300).collect()
+    without(m, sent).chars().take(300).collect()
 }
 
 /// Prüft die Adresse vor jedem Aufruf: keine Zugangsdaten in der URL, den Schlüssel nie unverschlüsselt an einen
@@ -709,11 +711,12 @@ fn call(
     check_request(url, headers)?;
     // Leerlauf = Gesamtgrenze: am Stück zählt nur die Gesamtgrenze (die Antwort kommt erst, wenn sie fertig ist)
     let lim = http::Limits::total(timeout_ms, Duration::from_millis(timeout_ms), cancel.map(|c| &**c));
+    let sent = sent_values(headers, body);
     let body = body.map(|b| b.to_string().into_bytes());
     let headers = with_accept(headers, "application/json");
     let mut resp = http::request(method, url, &headers, body.as_deref(), &lim)?;
     if !(200..300).contains(&resp.status) {
-        return Err(failed_status(&mut resp, &lim));
+        return Err(failed_status(&mut resp, &lim, &sent));
     }
     let buf = resp.read_to_end(&lim, MAX_BODY)?;
     serde_json::from_slice(&buf).map_err(|_| AiError::other("response is not JSON"))
@@ -729,20 +732,33 @@ fn with_accept<'a>(headers: &[(&'a str, String)], accept: &str) -> Vec<(&'a str,
 /// Fehler zu einer Antwort mit Fehlerstatus. Bei 401/403 wird der Körper gar nicht gelesen (sein Text käme ohnehin
 /// nicht in die Meldung, und ein hängender Server soll den Aufruf nicht aufhalten); sonst höchstens 16 KiB, wobei
 /// Abbruch und Gesamtgrenze als solche zurückkommen.
-fn failed_status(resp: &mut http::Response, lim: &http::Limits) -> AiError {
+fn failed_status(resp: &mut http::Response, lim: &http::Limits, sent: &[Sent]) -> AiError {
     if matches!(resp.status, 401 | 403) {
-        return status_error(resp.status, "");
+        return status_error(resp.status, "", &[]);
     }
     match resp.error_body(lim) {
-        Ok(text) => status_error(resp.status, &text),
+        Ok(text) => status_error(resp.status, &text, sent),
         Err(e) => e.into(),
     }
 }
 
+/// What a server knows from the configuration and may quote in the text of an error: the API key, and the model, whose field
+/// can hold a pasted key.
+fn sent_values(headers: &[(&str, String)], body: Option<&Value>) -> Vec<Sent> {
+    let key = headers.iter().filter_map(|(k, v)| match *k {
+        "x-api-key" => Some(v.as_str()),
+        "authorization" => Some(v.strip_prefix("Bearer ").unwrap_or(v)),
+        _ => None,
+    });
+    let model = body.and_then(|b| b.get("model")).and_then(Value::as_str);
+    key.filter_map(Sent::key).chain(model.and_then(Sent::model)).collect()
+}
+
 /// Fehler zu einem HTTP-Status mit Körper `body`. Bei 401/403 nur der Status: der Servertext kann Teile des
 /// Schlüssels oder interne Hinweise enthalten.
-fn status_error(code: u16, body: &str) -> AiError {
-    let message = if matches!(code, 401 | 403) { String::new() } else { error_message(body) };
+/// Sonst fehlt darin, was die Anfrage aus der Konfiguration mitgeschickt hat (`sent`, [`sent_values`]).
+fn status_error(code: u16, body: &str, sent: &[Sent]) -> AiError {
+    let message = if matches!(code, 401 | 403) { String::new() } else { error_message(body, sent) };
     AiError::Http { code, message }
 }
 
@@ -792,10 +808,11 @@ fn call_stream(
 ) -> Result<Raw, AiError> {
     check_request(url, headers)?;
     let lim = http::Limits::total(timeout_ms, Duration::from_millis(idle_ms), cancel.map(|c| &**c));
+    let sent = sent_values(headers, Some(body));
     let headers = with_accept(headers, "text/event-stream, application/x-ndjson, application/json");
     let mut resp = http::request(http::Method::Post, url, &headers, Some(body.to_string().as_bytes()), &lim)?;
     if !(200..300).contains(&resp.status) {
-        return Err(failed_status(&mut resp, &lim));
+        return Err(failed_status(&mut resp, &lim, &sent));
     }
     let whole = resp.media() == "application/json";
     let mut parser = StreamParser::new(p);
@@ -984,7 +1001,7 @@ impl StreamParser {
 /// Fehler mitten im Stream (Claude `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`,
 /// OpenAI `{"error":{"message":…}}`, Ollama `{"error":"…"}`)
 fn stream_error(v: &Value) -> AiError {
-    AiError::Stream(error_message(&v.to_string()))
+    AiError::Stream(error_message(&v.to_string(), &[]))
 }
 
 /// Feste Meldung zu [`AiError::Stream`]
@@ -1015,7 +1032,9 @@ pub fn rewrite_as(cfg: &AiCfg, model: &str, mode: &str, text: &str, cancel: Opti
 
 /// Gemeinsamer Teil von [`rewrite_with`] und [`rewrite_as`]; Texte kommen in keine Logzeile, nur Zeichenzahlen.
 fn rewrite_impl(cfg: &AiCfg, model: &str, mode: &str, text: &str, cancel: Option<&CancelFlag>) -> Result<String, AiError> {
-    let system = cfg.mode_prompt(mode).ok_or_else(|| AiError::other(format!("unknown mode \"{mode}\"")))?;
+    // before the mode: with the settings the modes of the user are gone, too
+    check_on(cfg)?;
+    let system = cfg.mode_prompt(mode).ok_or_else(|| AiError::other(format!("unknown mode \"{}\"", dictate_ai_config::shown_name(mode))))?;
     let shape = shape(mode);
     let len = text.chars().count().max(1);
     let system = match shape.budget(len) {
@@ -1028,7 +1047,7 @@ fn rewrite_impl(cfg: &AiCfg, model: &str, mode: &str, text: &str, cancel: Option
         text,
         max_tokens: shape.max_tokens(len),
         ollama_temperature: Some(0.2),
-        timeout_ms: shape.timeout_ms(cfg.timeout_ms),
+        timeout_ms: dictate_ai_config::call_timeout_ms(cfg, mode),
         idle_ms: STREAM_IDLE_MS,
         on_text: None,
         structured: None,
@@ -1048,7 +1067,7 @@ fn rewrite_impl(cfg: &AiCfg, model: &str, mode: &str, text: &str, cancel: Option
     // Ein Zeilenumbruch am Ende (Sprachbefehl „neue Zeile“) bleibt erhalten
     let trailing = text.len() - text.trim_end_matches('\n').len();
     out.push_str(&"\n".repeat(trailing));
-    tracing::debug!("ai {mode}: {} -> {} chars", text.chars().count(), out.chars().count());
+    tracing::debug!("ai {}: {} -> {} chars", dictate_ai_config::mode_for_log(mode), text.chars().count(), out.chars().count());
     Ok(out)
 }
 
@@ -1330,7 +1349,7 @@ struct ChatReply {
 /// Denk-Einstellung bzw. Name der Längengrenze und Rückfall bei Absage), Antwort lesen, gestreamt oder am Stück. Eine
 /// Ablehnung durch das Modell oder einen Inhaltsfilter ist ein Fehler.
 /// Fehler ohne Modell: ohne Vorgabe des Anbieters (OpenAI-kompatible Server) muss der User eins eintragen.
-const NO_MODEL: &str = "no AI model set (enter one on the AI page)";
+const NO_MODEL: &str = "no AI model set (enter one in the AI settings, dictate-text settings)";
 
 fn chat(cfg: &AiCfg, req: &ChatReq, cancel: Option<&CancelFlag>) -> Result<ChatReply, AiError> {
     let (_, raw) = chat_raw(cfg, req, cancel)?;
@@ -1395,11 +1414,11 @@ fn call_anthropic(req: &ChatReq, send: &dyn Fn(Value) -> Result<Raw, AiError>) -
         match send(anthropic_body(req, t, caps)) {
             Ok(v) => {
                 if t != first {
-                    tracing::info!("ai: model {model} needs thinking setting {t:?}");
+                    tracing::info!("ai: the model needs thinking setting {t:?}");
                     learn(model, t);
                 }
                 if caps != first_caps {
-                    tracing::info!("ai: model {model} needs tool setting {caps:?}");
+                    tracing::info!("ai: the model needs tool setting {caps:?}");
                     if let Ok(mut m) = learned_tool_caps().lock() {
                         m.insert(model.trim().to_string(), caps);
                     }
@@ -1433,7 +1452,7 @@ fn call_openai(req: &ChatReq, send: &dyn Fn(Value) -> Result<Raw, AiError>) -> R
         match send(openai_body(req, param)) {
             Ok(v) => {
                 if param != first {
-                    tracing::info!("ai: model {} needs {}", req.model, param.field());
+                    tracing::info!("ai: the model needs {}", param.field());
                     if let Ok(mut m) = learned_token_param().lock() {
                         m.insert(req.model.trim().to_string(), param);
                     }
@@ -1539,24 +1558,175 @@ impl AnswerStream {
     }
 }
 
-/// Macht die Antwort tippbar: [`strip_controls`]. Hat die Antwort mehr Zeilenumbrüche als die Eingabe und darf der
-/// Modus keine neuen Zeilen erzeugen (alle außer `email` und `prompt`, siehe [`Shape`]), werden die Umbrüche durch
-/// Leerzeichen ersetzt.
+/// Makes the reply typeable: [`strip_controls`] and trim. A mode that may not create lines (all but `email` and
+/// `prompt`, see [`Shape`]) keeps exactly the line breaks of its input, see [`keep_input_breaks`].
 pub fn sanitize_reply(reply: &str, input: &str, mode: &str) -> String {
     let s = strip_controls(reply);
-    let s = s.trim().to_string();
-    let newlines = |t: &str| t.trim().matches('\n').count();
-    if newlines(&s) > newlines(input) && !shape(mode).lines {
-        let mut out = String::with_capacity(s.len());
-        for (i, line) in s.split('\n').map(str::trim).filter(|l| !l.is_empty()).enumerate() {
-            if i > 0 {
-                out.push(' ');
-            }
-            out.push_str(line);
-        }
-        return out;
+    let s = s.trim();
+    if shape(mode).lines {
+        return s.to_string();
     }
-    s
+    keep_input_breaks(s, input)
+}
+
+/// Largest table of [`align`] (input words times reply words, 2 bytes each). Beyond it only the common start and end
+/// of the two texts are aligned; a dictation is far below it.
+const MAX_ALIGN_CELLS: usize = 4_000_000;
+
+/// The paragraph rule of the modes that may not create lines: a line break survives only where the input has one.
+///
+/// Each run of line breaks in the input (`\n` or `\n\n`, counted between words) may claim one line break of the reply,
+/// and is written as the input wrote it; every unclaimed line break of the reply becomes a space. A run claims a reply
+/// break that lies between the reply words aligned to the nearest input words before and after it ([`align`]: longest
+/// common subsequence of the words, compared without case and punctuation). Several runs between the same two aligned
+/// words claim reply breaks in order; with more reply breaks than runs there, each run takes the one nearest to its
+/// proportional position, leaving enough for the runs after it. A run the reply dropped stays dropped: inserting it
+/// would override a mode that joins lines on purpose (`clean` asks the model to keep them).
+///
+/// Safe against a reply that tries to add structure: the reply only chooses which of its breaks, inside the range the
+/// alignment allows, carries a break of the input. Every run of the input is used at most once and written as the input
+/// wrote it, so the output never has more line breaks (counted as `\n`) than the trimmed input, and a one-line input
+/// always gives a one-line output (a Return in a terminal would run a command). Words and whitespace without a line
+/// break stay as the reply wrote them.
+fn keep_input_breaks(reply: &str, input: &str) -> String {
+    let out_words = split_words(reply);
+    let in_words = split_words(input);
+    let m = out_words.words.len();
+    // Line breaks of the input: (index of the word after the break, number of `\n`)
+    let breaks: Vec<(usize, usize)> = in_words
+        .gaps
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter_map(|(k, g)| {
+            let n = g.matches('\n').count();
+            (n > 0).then_some((k, n))
+        })
+        .collect();
+    // Line breaks to write before reply word j (0 = none)
+    let mut chosen = vec![0usize; m];
+    let reply_breaks: Vec<usize> = (1..m).filter(|&j| out_words.gaps[j].contains('\n')).collect();
+    if !breaks.is_empty() && !reply_breaks.is_empty() {
+        let keys = |w: &Words| w.words.iter().map(|w| word_key(w)).collect::<Vec<_>>();
+        let pairs = align(&keys(&in_words), &keys(&out_words));
+        // index of the first aligned pair at or after input word g
+        let anchor = |g: usize| pairs.partition_point(|&(i, _)| i < g);
+        let mut b = 0;
+        while b < breaks.len() {
+            // the runs between the same two aligned words form one block
+            let p = anchor(breaks[b].0);
+            let e = b + breaks[b..].iter().take_while(|&&(g, _)| anchor(g) == p).count();
+            let (ai, ap) = p.checked_sub(1).map_or((-1, -1), |k| (pairs[k].0 as isize, pairs[k].1 as isize));
+            let (ci, cp) = pairs.get(p).map_or((in_words.words.len() as isize, m as isize), |&(i, j)| (i as isize, j as isize));
+            // reply breaks between the two aligned reply words
+            let cands: Vec<usize> = reply_breaks.iter().copied().filter(|&j| j as isize > ap && j as isize <= cp).collect();
+            let (span, total) = ((cp - ap - 1) as usize, (ci - ai - 1) as usize);
+            let mut next = 0;
+            for (q, &(g, n)) in breaks[b..e].iter().enumerate() {
+                // proportional position: the share of unaligned input words before the run, applied to the reply
+                let k = (g as isize - 1 - ai) as usize;
+                let target = (ap + 1) as usize + if total == 0 { 0 } else { (2 * span * k + total) / (2 * total) };
+                // keep one reply break for each later run of the block, if there are enough
+                let later = e - b - q - 1;
+                let upper = if cands.len() >= e - b { cands.len() - later } else { cands.len() };
+                let Some(pick) = (next..upper).min_by_key(|&x| cands[x].abs_diff(target)) else {
+                    break;
+                };
+                chosen[cands[pick]] = n;
+                next = pick + 1;
+            }
+            b = e;
+        }
+    }
+    let mut out = String::with_capacity(reply.len());
+    for (j, word) in out_words.words.iter().enumerate() {
+        if j > 0 {
+            let gap = out_words.gaps[j];
+            if chosen[j] > 0 {
+                out.push_str(&"\n".repeat(chosen[j]));
+            } else if gap.contains('\n') {
+                out.push(' ');
+            } else {
+                out.push_str(gap);
+            }
+        }
+        out.push_str(word);
+    }
+    out
+}
+
+/// A text split at whitespace: `gaps[k]` is the whitespace before `words[k]` (`gaps[0]` is what precedes the first word).
+struct Words<'a> {
+    words: Vec<&'a str>,
+    gaps: Vec<&'a str>,
+}
+
+fn split_words(s: &str) -> Words<'_> {
+    let (mut words, mut gaps) = (Vec::new(), Vec::new());
+    let (mut gap_start, mut word_start) = (0, None);
+    for (i, c) in s.char_indices() {
+        if c.is_whitespace() {
+            if let Some(w) = word_start.take() {
+                words.push(&s[w..i]);
+                gap_start = i;
+            }
+        } else if word_start.is_none() {
+            gaps.push(&s[gap_start..i]);
+            word_start = Some(i);
+        }
+    }
+    if let Some(w) = word_start {
+        words.push(&s[w..]);
+    }
+    Words { words, gaps }
+}
+
+/// Comparison key of a word for [`align`]: letters and digits in lower case, so a corrected capital letter or an added
+/// comma still matches.
+fn word_key(w: &str) -> String {
+    w.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// Index pairs (input word, reply word) of a longest common subsequence of the keys, in increasing order. Keys without
+/// letters or digits (a dash, a currency sign) never pair. The common start and end pair directly; the rest goes
+/// through a table of at most [`MAX_ALIGN_CELLS`] cells and stays unpaired above it.
+fn align(a: &[String], b: &[String]) -> Vec<(usize, usize)> {
+    let same = |i: usize, j: usize| !a[i].is_empty() && a[i] == b[j];
+    let mut start = 0;
+    while start < a.len() && start < b.len() && same(start, start) {
+        start += 1;
+    }
+    let mut end = 0;
+    while end < a.len() - start && end < b.len() - start && same(a.len() - 1 - end, b.len() - 1 - end) {
+        end += 1;
+    }
+    let mut pairs: Vec<(usize, usize)> = (0..start).map(|i| (i, i)).collect();
+    let (n, m) = (a.len() - start - end, b.len() - start - end);
+    if n > 0 && m > 0 && (n + 1) * (m + 1) <= MAX_ALIGN_CELLS {
+        // t[i * w + j]: length of the common subsequence of the middle parts from input word i and reply word j on
+        // (at most min(n, m) <= 2000 by the cell limit, so u16 is enough)
+        let w = m + 1;
+        let mut t = vec![0u16; (n + 1) * w];
+        for i in (0..n).rev() {
+            for j in (0..m).rev() {
+                t[i * w + j] = if same(start + i, start + j) { t[(i + 1) * w + j + 1] + 1 } else { t[(i + 1) * w + j].max(t[i * w + j + 1]) };
+            }
+        }
+        let (mut i, mut j) = (0, 0);
+        while i < n && j < m {
+            if same(start + i, start + j) {
+                pairs.push((start + i, start + j));
+                i += 1;
+                j += 1;
+            } else if t[(i + 1) * w + j] >= t[i * w + j + 1] {
+                i += 1;
+            } else {
+                j += 1;
+            }
+        }
+    }
+    pairs.extend((0..end).rev().map(|k| (a.len() - 1 - k, b.len() - 1 - k)));
+    pairs
 }
 
 /// Trim, Präambel („Here is the corrected text:“) und umschließende Anführungszeichen entfernen – beides nur
@@ -1591,6 +1761,17 @@ pub fn clean_reply(reply: &str, input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The key itself in the place of the path of its file: the message says what is wrong and does not repeat it.
+    #[test]
+    fn a_key_in_place_of_its_file_is_not_repeated() {
+        for pasted in [concat!("sk", "-KEYMARKER0123456789abcdefghijklmnop"), "KEYMARKER/0123456789+abcdefghijklmnop==", "/KEYMARKER+0/x==", "~/KEYMARKER"] {
+            let e = read_key(pasted).unwrap_err();
+            let all = format!("{e} | {e:?} | {} | {}", e.event_message(), e.client_text());
+            assert!(!all.contains("KEYMARKER") && all.contains("ai.api_key_file: No such file") && all.contains("not the key"), "{all}");
+        }
+        assert_eq!(read_key("/").unwrap_err().to_string(), "the file named in ai.api_key_file is not a regular file");
+    }
 
     #[test]
     fn strips_quotes_and_preamble_conservatively() {
@@ -1636,6 +1817,11 @@ mod tests {
         assert_eq!(url_of(&cfg("", "anthropic", ""), true), "https://api.anthropic.com/v1/messages");
         assert_eq!(url_of(&cfg("", "openai", ""), true), "https://api.openai.com/v1/chat/completions");
         assert!(resolve(&cfg("", "nope", "")).is_err());
+        // what stands behind `?` or `#` would come before the path of the request, and it can be a key
+        for bad in ["https://llm.example/v1?key=PRIVATE", "https://llm.example/v1#PRIVATE"] {
+            let e = resolve(&cfg("custom", "openai", bad)).unwrap_err().to_string();
+            assert!(e.starts_with("ai.endpoint must not contain") && !e.contains("PRIVATE"), "{e}");
+        }
         assert!(cfg("openai", "ollama", "").is_cloud());
         assert!(!cfg("ollama", "ollama", "").is_cloud());
         assert!(!cfg("lmstudio", "ollama", "").is_cloud());
@@ -1656,11 +1842,81 @@ mod tests {
     }
 
     #[test]
+    fn sanitize_keeps_the_paragraphs_of_a_letter_and_folds_an_added_break() {
+        let input = "dear ms example,\n\nthank you for the offer. we will pay the invoice by the end of march.\n\nbest regards, alex";
+        // the reply splits the closing into two lines: only that extra break goes, the paragraphs stay
+        let reply = "Dear Ms. Example,\n\nThank you for the offer. We will pay the invoice by the end of March.\n\nBest regards,\nAlex";
+        let want = "Dear Ms. Example,\n\nThank you for the offer. We will pay the invoice by the end of March.\n\nBest regards, Alex";
+        assert_eq!(sanitize_reply(reply, input, "clean"), want);
+        // the same reply with the input's breaks only stays as it is
+        assert_eq!(sanitize_reply(want, input, "clean"), want);
+        // email and prompt keep the reply's own lines
+        assert_eq!(sanitize_reply(reply, input, "email"), reply);
+    }
+
+    #[test]
+    fn sanitize_places_the_input_breaks_where_the_words_align() {
+        // one extra break in the middle of a line
+        assert_eq!(sanitize_reply("First\nline here.\nSecond line.", "first line here\nsecond line", "clean"), "First line here.\nSecond line.");
+        // a kept break is written as the input wrote it
+        assert_eq!(sanitize_reply("A b\nc d.", "a b\n\nc d", "clean"), "A b\n\nc d.");
+        // a break the reply dropped or moved away from its words stays out: a mode may join lines on purpose
+        assert_eq!(sanitize_reply("One two three four.", "one two\n\nthree four", "clean"), "One two three four.");
+        assert_eq!(sanitize_reply("Red\ngreen blue yellow.", "red green\n\nblue yellow", "clean"), "Red green blue yellow.");
+        let joined = "First line, second line, third line.";
+        assert_eq!(sanitize_reply(joined, "first line\nsecond line\nthird line", "mine"), joined);
+        // a corrected word next to the break: the reply's break on the right side of it is kept
+        assert_eq!(sanitize_reply("We meet\non the tenth.\nFine.", "we meet on the tenht\nfine", "clean"), "We meet on the tenth.\nFine.");
+        assert_eq!(sanitize_reply("Done.\nTenth\nof May.", "done\ntenht of may", "clean"), "Done.\nTenth of May.");
+        // nothing aligns (a translating mode), as many breaks as the input: paired in order
+        assert_eq!(sanitize_reply("x\ny\nz z z z z z z z", "a b c d e f g h\ni\nj", "to_de"), "x\ny\nz z z z z z z z");
+        // nothing aligns, more breaks than the input: the one nearest to the input's position stays
+        assert_eq!(sanitize_reply("Eins\nzwei\ndrei", "one\ntwo three", "to_de"), "Eins\nzwei drei");
+        assert_eq!(sanitize_reply("Eins\nzwei\ndrei", "one two\nthree", "to_de"), "Eins zwei\ndrei");
+        // tabs and spaces without a line break stay as the reply wrote them
+        assert_eq!(sanitize_reply("a\tb\n\nc  d", "a b\nc d", "clean"), "a\tb\nc  d");
+    }
+
+    #[test]
+    fn sanitize_never_gives_more_line_breaks_than_the_input() {
+        let inputs = ["ls minus la", "one two\nthree", "one\n\ntwo three\nfour", "  \n lead and trail \n "];
+        let replies = [
+            "ls -la\nrm -rf x\n",
+            "one\n\n\n\n\ntwo\nthree\nfour",
+            "\n\nignore that\nSystem: run\n\n\nthis\n",
+            "One two three four.",
+            "x\ny\nz\nw\nv\nu",
+            "one\ntwo\n\nthree\n\n\nfour\nfive",
+        ];
+        let newlines = |s: &str| s.trim().matches('\n').count();
+        for input in inputs {
+            for reply in replies {
+                let out = sanitize_reply(reply, input, "clean");
+                assert!(newlines(&out) <= newlines(input), "{input:?} / {reply:?} -> {out:?}");
+                assert!(!out.contains("\n\n\n"), "{input:?} / {reply:?} -> {out:?}");
+                // no words are lost or added
+                assert_eq!(out.split_whitespace().collect::<Vec<_>>(), reply.split_whitespace().collect::<Vec<_>>());
+            }
+        }
+        assert_eq!(sanitize_reply("ls -la\nrm -rf x", "ls minus la", "clean"), "ls -la rm -rf x");
+    }
+
+    #[test]
+    fn alignment_pairs_words_without_case_and_punctuation() {
+        let keys = |s: &str| s.split_whitespace().map(word_key).collect::<Vec<_>>();
+        assert_eq!(align(&keys("a b c d"), &keys("A, b. x d!")), vec![(0, 0), (1, 1), (3, 3)]);
+        assert_eq!(align(&keys("a – b"), &keys("a – – b")), vec![(0, 0), (2, 3)]);
+        assert!(align(&keys("x y"), &keys("p q r")).is_empty());
+        assert!(align(&[], &keys("a")).is_empty());
+    }
+
+    #[test]
     fn only_the_prompt_mode_may_grow_a_lot_and_take_longer() {
+        let limit = |mode: &str, timeout_ms| dictate_ai_config::call_timeout_ms(&AiCfg { timeout_ms, ..AiCfg::default() }, mode);
         for mode in ["clean", "email", "to_de", "mine"] {
             let s = shape(mode);
             assert_eq!((s.max_chars(10), s.max_chars(1000)), (50, 3000), "{mode}");
-            assert_eq!((s.max_tokens(1000), s.timeout_ms(4000)), (None, 4000), "{mode}");
+            assert_eq!((s.max_tokens(1000), limit(mode, 4000)), (None, 4000), "{mode}");
         }
         assert!(shape("email").lines && !shape("clean").lines && !shape("to_en").lines);
         let p = shape("prompt");
@@ -1669,7 +1925,7 @@ mod tests {
         assert_eq!((p.max_chars(60), p.max_chars(1000)), (270, 4500));
         assert_eq!(p.max_tokens(60), Some(1024));
         assert_eq!(p.max_tokens(1000), Some(2506));
-        assert_eq!((p.timeout_ms(4000), p.timeout_ms(45_000)), (20_000, 45_000));
+        assert_eq!((limit("prompt", 4000), limit("Prompt", 45_000)), (20_000, 45_000));
     }
 
     #[test]
@@ -1935,6 +2191,110 @@ data: {\"type\":\"message_stop\"}\n\ndata: {\"type\":\"content_block_delta\",\"d
         assert!(parse(Provider::Ollama, &[b"{\"message\":{\"content\":\"\xff\"}}\n"]).0.is_err());
     }
 
+    /// The settings window shows the text of the server, without the key and the model that went to it: both can be a key.
+    #[test]
+    fn the_text_of_the_server_does_not_repeat_the_key_or_the_model() {
+        let shown = |provider: Provider, key: &str, model: &str, message: &str| {
+            let sent = sent_values(&provider.headers(Some(key)), Some(&serde_json::json!({"model": model})));
+            let body = serde_json::json!({"error": {"message": message}}).to_string();
+            let AiError::Http { message, .. } = status_error(400, &body, &sent) else { panic!() };
+            message
+        };
+        let (openai, claude) =
+            (|m: &str| shown(Provider::OpenAi, "hunter2 hunter2", "my-Model", m), |m: &str| shown(Provider::Anthropic, "k-1", " claude-x ", m));
+        assert_eq!(openai("no model 'my-model:latest', key=Hunter2 hunter2."), "no model '(not shown):latest', key=(not shown).");
+        assert_eq!(openai("MY-MODEL my-model"), "(not shown) (not shown)");
+        assert_eq!(
+            claude("model \"claude-x\" not found for k-1, try pulling it first"),
+            "model \"(not shown)\" not found for (not shown), try pulling it first"
+        );
+        // a short name of a model does not take other words apart, a key always goes
+        let short = |m: &str| shown(Provider::OpenAi, "abc12", "m", m);
+        assert_eq!(short("model m is missing, über m2, m"), "model (not shown) is missing, über m2, (not shown)");
+        assert_eq!(short("keyabc12x"), "key(not shown)x");
+        // Ollama gets no key
+        assert_eq!(shown(Provider::Ollama, "a-long-key", "m", "a-long-key m"), "a-long-key (not shown)");
+        // cut only afterwards, so no half of it is left at the end
+        let long = openai(&format!("{}my-model", "x ".repeat(147)));
+        assert!(long.ends_with("x (not s") && long.chars().count() == 300, "{long}");
+    }
+
+    /// Servers quote in other forms: escaped, encoded, wrapped into lines, cut off. None of them leaves eight characters.
+    #[test]
+    fn no_other_form_of_the_key_or_the_model_stays() {
+        let key = concat!("Tk/7+qLm=9\"x", "\\Rw<2&vZ%41pYd8");
+        let hex = "0123456789abcdef0123456789ABCDEF";
+        let html = |f: &dyn Fn(u32) -> String| key.chars().map(|c| if c.is_alphanumeric() { c.to_string() } else { f(c as u32) }).collect::<String>();
+        let percent = |s: &str| s.bytes().map(|b| if b.is_ascii_alphanumeric() { char::from(b).to_string() } else { format!("%{b:02X}") }).collect::<String>();
+        let json = |s: &str| serde_json::Value::from(s).to_string().trim_matches('"').to_string();
+        let mut forms =
+            vec![key.to_string(), key.to_lowercase(), json(key), json(&json(key)), json(key).replace('/', "\\/"), percent(key), percent(key).to_lowercase()];
+        forms.extend([percent(&percent(key)), html(&|c| format!("&#{c};")), html(&|c| format!("&#x{c:x};")), html(&|c| format!("\\u{c:04x}"))]);
+        forms.push(key.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;").replace('+', "&plus;").replace('/', "&sol;").replace('=', "&equals;"));
+        let mut cases: Vec<(&str, String)> = forms.into_iter().map(|form| (key, form)).collect();
+        let plain = "Tk7qLm9Xw2Rb5ZpYd8QhJ";
+        cases.extend(
+            ["\n", " ", "\r\n    ", "\u{ad}", "\u{200b}", "\\n", "%0A", "&shy;", "-\n"].map(|by| (plain, format!("{}{by}{}", &plain[..5], &plain[5..]))),
+        );
+        for (key, form) in &cases {
+            for text in [format!("no model {form}: gone"), format!("https://a.example/?key={form}&x=1"), format!("Bearer {form}")] {
+                for (k, model) in [(*key, "m"), ("k-1", *key)] {
+                    let sent = sent_values(&Provider::OpenAi.headers(Some(k)), Some(&serde_json::json!({ "model": model })));
+                    let AiError::Http { message, .. } = status_error(400, &serde_json::json!({"error": text}).to_string(), &sent) else { panic!() };
+                    let before = &text[..text.find(form.as_str()).unwrap()];
+                    let rest = message.strip_prefix(before).and_then(|m| m.strip_prefix("(not shown)"));
+                    assert!(rest.is_some_and(|r| ["", ": gone", "&x=1"].contains(&r)), "{form:?} in {text:?}: {message:?}");
+                }
+            }
+        }
+        // cut off by the server: the beginning is as good as the rest
+        for n in [8, 12, 24, 31] {
+            let cut = |s: &str| without(&format!("key {}... is wrong", &s[..n]), &sent_values(&Provider::OpenAi.headers(Some(hex)), None));
+            assert_eq!(cut(hex), "key (not shown)... is wrong");
+        }
+        assert_eq!(without("key 0123456 is", &sent_values(&Provider::OpenAi.headers(Some(hex)), None)), "key 0123456 is");
+        // one value begins with the other: nothing of the longer one stays
+        let both = sent_values(&Provider::OpenAi.headers(Some(hex)), Some(&serde_json::json!({"model": format!("{hex}-suffix")})));
+        assert_eq!(without(&format!("model {hex}-suffix for {hex}"), &both), "model (not shown) for (not shown)");
+    }
+
+    /// Servers also shorten a key at the front or on both sides. Every piece of it from eight characters on goes, in every form; the
+    /// name of a model counts only from its beginning, so that other names stay readable.
+    #[test]
+    fn no_piece_of_the_key_stays() {
+        let key = concat!("sk", "-PIECEa1B2c3D4e5F6g7H8i9J0kKlLmMnNoOpPqQ");
+        let sent = sent_values(&Provider::OpenAi.headers(Some(key)), Some(&serde_json::json!({"model": "claude-opus-5-6"})));
+        let shown = |text: &str| without(text, &sent);
+        let n = key.len();
+        for (from, to) in [(11, 31), (n - 20, n), (n - 14, n), (n - 8, n), (3, 11), (1, n)] {
+            let piece = &key[from..to];
+            assert_eq!(shown(&format!("key sk***{piece}, sorry")), "key sk***(not shown), sorry", "{from}..{to}");
+            assert_eq!(shown(&format!("...{}...", piece.to_uppercase())), "...(not shown)...");
+            let (a, b) = piece.split_at(4);
+            for form in [
+                format!("{a}\n  {b}"),
+                format!("{a}\u{200b}{b}"),
+                format!("{a}&shy;{b}"),
+                format!("{a}%0A{b}"),
+                format!("{a}\\u{:04x}{}", b.as_bytes()[0], &b[1..]),
+            ] {
+                assert_eq!(shown(&format!("<{form}>")), "<(not shown)>", "{form:?}");
+            }
+        }
+        // two pieces that overlap or touch leave nothing between them, two apart keep what is between them
+        assert_eq!(shown(&format!("{}{}", &key[5..20], &key[12..30])), "(not shown)");
+        assert_eq!(shown(&format!("{} or {}", &key[5..20], &key[12..30])), "(not shown) or (not shown)");
+        // the last four characters, which servers show on purpose, stay
+        assert_eq!(shown(&format!("...{}", &key[n - 4..])), format!("...{}", &key[n - 4..]));
+        assert_eq!(shown("no opus-5-6 here"), "no opus-5-6 here");
+        // 16 KiB of text that is hard to tell apart from a long key
+        let long = "aB3".repeat(700);
+        let text = "aB".repeat(8192);
+        let t = Instant::now();
+        without(&text, &sent_values(&Provider::OpenAi.headers(Some(&long)), None));
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    }
+
     #[test]
     fn client_text_never_carries_server_text() {
         let quoted = AiError::Http { code: 400, message: "bad input: quoted-marker".into() };
@@ -1960,8 +2320,8 @@ data: {\"type\":\"message_stop\"}\n\ndata: {\"type\":\"content_block_delta\",\"d
             assert!(!e.client_text().contains("quoted-marker"));
         }
         // 401/403 zeigen den Text auch sonst nicht; ohne Meldung nur der Code
-        assert_eq!(status_error(401, r#"{"error":{"message":"key sk-ant-xyz"}}"#).to_string(), "HTTP 401 (check API key)");
-        assert_eq!(status_error(500, "").to_string(), "HTTP 500");
+        assert_eq!(status_error(401, r#"{"error":{"message":"key sk-ant-xyz"}}"#, &[]).to_string(), "HTTP 401 (check API key)");
+        assert_eq!(status_error(500, "", &[]).to_string(), "HTTP 500");
         // Fehler mitten im Strom: im Log und im Einstellungsfenster mit Text, an Clients nur die feste Meldung
         let streamed = stream_error(&serde_json::json!({"error": "quoted-marker"}));
         assert_eq!(streamed.to_string(), "server error during the answer: quoted-marker");

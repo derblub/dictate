@@ -36,7 +36,6 @@
 //! Der Verlauf ([`history`]) wird erst im Kern geschrieben, wenn das `final`-Event wirklich mit Text rausgeht
 //! (ein `cancel` während `finalizing` verwirft das Ergebnis noch).
 
-pub mod ai;
 pub mod history;
 pub mod profile;
 pub mod vocabulary;
@@ -45,6 +44,7 @@ pub use dictate_finish::commands;
 pub use dictate_finish::{grapheme_count, Output, Rewrite, Typed, KEEP, UNDO_MAX_KEYS, UNDO_WINDOW};
 
 use crate::config::Config;
+use crate::tool::CancelFlag;
 #[cfg(test)]
 use std::time::{Duration, Instant};
 
@@ -53,19 +53,19 @@ use std::time::{Duration, Instant};
 /// KI-Aufruf ab. Kein Text kommt in ein Log, auch nicht mit `DICTATE_DEBUG`. The AI step goes to
 /// [`crate::text_tool::target`] without a configuration file: only to an instance named by `DICTATE_TEXT_SOCKET`, never
 /// to the program of the session (review of block 8, N7); [`process_with`] takes another target.
-pub fn process(cfg: &Config, raw: &str, app: Option<&str>, last_typed: Option<&Typed>, cancel: Option<&ai::CancelFlag>) -> Output {
+pub fn process(cfg: &Config, raw: &str, app: Option<&str>, last_typed: Option<&Typed>, cancel: Option<&CancelFlag>) -> Output {
     process_with(cfg, raw, app, last_typed, cancel, &crate::text_tool::target(None))
 }
 
 /// [`process`] with the target of `dictate-text` (phase 1, block 8, decision D2): the final text of a session with an AI
 /// mode goes there and the answer is typed; when the program is missing, refuses, does not answer in time or answers with
-/// an error, the local text stays and the `error` event says why ([`crate::text_tool::Failure::event_message`]).
+/// an error, the local text stays and the `error` event says why ([`crate::text_tool::event_message`]).
 pub fn process_with(
     cfg: &Config,
     raw: &str,
     app: Option<&str>,
     last_typed: Option<&Typed>,
-    cancel: Option<&ai::CancelFlag>,
+    cancel: Option<&CancelFlag>,
     text: &crate::text_tool::Target,
 ) -> Output {
     let opts = dictate_finish::FinishOptions {
@@ -77,14 +77,16 @@ pub fn process_with(
         profiles: &cfg.profiles,
         trailing_space: cfg.typing.trailing_space,
         default_ai_mode: &cfg.ai.default_mode,
-        lang: dictate_finish::Lang::from_code(&cfg.language),
+        // Region (decision D5): the key `region`, or with `auto` the system locale; the commands, quotes, numbers and
+        // spelling of Austria and Switzerland all hang on it
+        lang: dictate_finish::Lang::from_code(&cfg.language).with_region(cfg.region()),
     };
     let mut rewrite = |mode: &str, input: &str| match text.rewrite(mode, input, crate::text_tool::rewrite_wait(&cfg.ai, mode), cancel) {
         Ok(t) => Rewrite::Text(t),
         Err(crate::text_tool::Failure::Cancelled) => Rewrite::Cancelled,
-        Err(e) => Rewrite::Failed(e.event_message()),
+        Err(e) => Rewrite::Failed(crate::text_tool::event_message(&e)),
     };
-    let rewrite: Option<dictate_finish::RewriteStep> = if cfg.features.ai { Some(&mut rewrite) } else { None };
+    let rewrite: Option<dictate_finish::RewriteStep> = if cfg.features.ai && cfg.ai.off.is_none() { Some(&mut rewrite) } else { None };
     dictate_finish::process(&opts, raw, app, last_typed, rewrite)
 }
 
@@ -192,6 +194,34 @@ mod tests {
         assert_eq!(p(&c, "Ich nutze Post Gress Punkt", None, None).text, "Ich nutze PostgreSQL. ");
         c.features.vocabulary = false;
         assert_eq!(p(&c, "Ich nutze Post Gress Punkt", None, None).text, "Ich nutze Post Gress. ");
+    }
+
+    /// G4, decision D5: the configuration key `region` reaches the finish stage. The same spoken text in DE, AT and CH
+    /// (quotes, currency, spelling, the regional comma word), and `auto` follows the locale.
+    #[test]
+    fn region_reaches_the_finish_stage() {
+        let raw = "Liebe Grüße Beistrich er sagte Anführungszeichen auf Das kostet vierundzwanzig Euro neunzig Anführungszeichen zu";
+        let with = |region: &str| Config { region: region.into(), ..Config::default() };
+        assert_eq!(p(&with("DE"), raw, None, None).text, "Liebe Grüße Beistrich er sagte „Das kostet 24,90 €“ ");
+        assert_eq!(p(&with("AT"), raw, None, None).text, "Liebe Grüße, er sagte „Das kostet 24,90 €“ ");
+        assert_eq!(p(&with("CH"), raw, None, None).text, "Liebe Grüsse Beistrich er sagte «Das kostet EUR 24.90» ");
+        // `auto` is the region of the locale, the key stays out of the way of an explicit value
+        let auto = with("auto");
+        assert_eq!(auto.region_in("de_CH.UTF-8"), crate::config::Region::Ch);
+        assert_eq!(with("AT").region_in("de_CH.UTF-8"), crate::config::Region::At);
+    }
+
+    #[test]
+    fn a_profile_cannot_request_a_rewrite_while_ai_is_off() {
+        let mut c = Config::default();
+        c.features.ai = true;
+        c.ai.off = Some("AI unavailable".into());
+        c.profiles = vec![ProfileCfg { ai_mode: "email".into(), ..terminal() }];
+        let target = crate::tool::Target::Off(crate::tool::Failure::Missing);
+        let out = process_with(&c, "hello", Some("kitty"), None, None, &target);
+        assert_eq!(out.ai_mode.as_deref(), Some("email"));
+        assert_eq!(out.text, "hello");
+        assert_eq!(out.error, None);
     }
 
     #[test]

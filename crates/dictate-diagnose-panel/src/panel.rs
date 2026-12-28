@@ -1,0 +1,214 @@
+// Copyright (C) 2026 Daniel Kurdoghlian
+// Pushing Pixels, Vienna <https://pushingpixels.at>
+//
+// This program is free software; you can redistribute it and/or modify it
+// under the terms of the GNU General Public License as published by the Free
+// Software Foundation; either version 3 of the License, or (at your option)
+// any later version.
+//
+// This program is distributed in the hope that it will be useful, but
+// WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+// or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+// for more details.
+//
+// You should have received a copy of the GNU General Public License along
+// with this program; if not, see <https://www.gnu.org/licenses>.
+//
+// Additional permission under GNU GPL version 3 section 7
+//
+// If you modify this Program, or any covered work, by linking or combining
+// it with NVIDIA CUDA (the libraries of the NVIDIA CUDA Toolkit, such as
+// libcudart, libcublas and libcublasLt, and the CUDA driver library libcuda
+// of the NVIDIA driver) (or a modified version of that library), containing
+// parts covered by the terms of the NVIDIA CUDA Toolkit End User License
+// Agreement or the NVIDIA Driver License Agreement, the licensors of this
+// Program grant you additional permission to convey the resulting work.
+
+//! The window of the diagnosis panel (the shared shell with its field), as the text actions and the command palette have
+//! theirs in their own programs (`dictate-actions-panel`, `dictate-palette-panel`).
+//! The niri calls of the height fit go through [`NiriSizer`] (`niri.rs`).
+//!
+//! Text des Felds und der Antwort nie loggen.
+
+use crate::niri::NiriSizer;
+use crate::Msg;
+use dictate_gtk_kit::palette::Palette;
+use dictate_gtk_kit::panel::{Item, Scroll};
+use dictate_gtk_panel::Shell;
+pub(crate) use dictate_gtk_panel::{chip, clickable, field_has_focus, hbox, label, markup, vbox, Source, UiEv, NO_HYPHENS};
+use dictate_guard::SecretText;
+use gtk::prelude::*;
+use gtk::{gdk, glib};
+use std::ops::Deref;
+
+/// Tasten, die auch bei fokussiertem Eingabefeld an den Automaten gehen (alle anderen bekommt das Feld)
+const FIELD_KEYS: [&str; 5] = ["Escape", "Return", "KP_Enter", "Tab", "ISO_Left_Tab"];
+
+fn field_key(name: &str, _: gdk::ModifierType) -> bool {
+    FIELD_KEYS.contains(&name)
+}
+
+impl From<UiEv> for Msg {
+    fn from(ev: UiEv) -> Msg {
+        Msg::Panel(ev)
+    }
+}
+
+pub struct PanelUi {
+    /// The shared window. Private and without `DerefMut`: outside this file nobody gets a `&mut Shell`, so `show`,
+    /// `hide`, `begin` and `begin_keeping` run only through the methods below, with their resets
+    shell: Shell<Msg>,
+    /// Eingabefeld „What is wrong?“ der Diagnose: fester Platz zwischen Kopf und Scrollbereich, außerhalb jedes
+    /// Neuaufbaus (behält Fokus und Cursor), nur in der Vorschau sichtbar (`diag_view.rs`)
+    pub(crate) field_box: gtk::Box,
+    pub(crate) field: gtk::Entry,
+    field_changed: glib::SignalHandlerId,
+    /// Diagnose, Vorschau: der gezeichnete Bericht (bleibt bei ↑/↓ stehen, siehe `diag_view.rs`)
+    pub(crate) report: Option<crate::diag_view::Report>,
+}
+
+/// Read access for the views: the widgets they draw into and the getters of the shell (`lock_off`, `look`, `shown`,
+/// `secs`). Every method of the shell that changes its state takes `&mut self` and is not reachable through this; the
+/// views use the forwarders of [`PanelUi`]
+impl Deref for PanelUi {
+    type Target = Shell<Msg>;
+
+    fn deref(&self) -> &Shell<Msg> {
+        &self.shell
+    }
+}
+
+/// Compile-time guard (review of 9c-2a, S1): `PanelUi` must never implement `DerefMut`, or `&mut Shell` would be
+/// reachable past the resets. With `DerefMut` both impls below apply and the call in the constant is ambiguous.
+trait NoDerefMut<A> {
+    fn check() {}
+}
+impl<T: ?Sized> NoDerefMut<()> for T {}
+impl<T: ?Sized + std::ops::DerefMut> NoDerefMut<u8> for T {}
+const _: fn() = || <PanelUi as NoDerefMut<_>>::check();
+
+impl PanelUi {
+    pub fn new(tx: async_channel::Sender<Msg>, palette: Palette) -> PanelUi {
+        let mut shell = Shell::new(tx.clone(), palette, NiriSizer);
+        // Eingabefeld der Diagnose (siehe `field_box`)
+        let field_box = vbox(6);
+        field_box.add_css_class("dp-field-box");
+        field_box.append(&label("WHAT IS WRONG?", &["dp-group-plain"]));
+        let field = gtk::Entry::new();
+        field.add_css_class("dp-field");
+        field.set_placeholder_text(Some("Optional: the problem in a few words"));
+        // kein Undo: Strg+Z holte sonst nach Schließen oder Sperre (Feld geleert) ein altes Symptom zurück
+        field.set_enable_undo(false);
+        // Eingabemethoden (fcitx5, ibus) sollen das ungefilterte Symptom nicht lernen (Durchsicht W4, F3)
+        field.set_input_hints(gtk::InputHints::PRIVATE);
+        field_box.append(&field);
+        field_box.append(&label("Tab or click to type. Enter applies it to the report below, Esc discards the change.", &["dp-meta"]));
+        field_box.set_visible(false);
+        let (t6, fw) = (tx.clone(), field.downgrade());
+        let field_changed = field.connect_changed(move |e| {
+            // nur echte Eingabe (Fokus im Feld); programmatisches `set_text` blockiert den Handler zusätzlich
+            if fw.upgrade().is_some_and(|f| field_has_focus(&f)) {
+                let _ = t6.send_blocking(Msg::FieldText(SecretText::new(e.text().to_string())));
+            }
+        });
+        let focus = gtk::EventControllerFocus::new();
+        let t7 = tx.clone();
+        focus.connect_enter(move |_| {
+            let _ = t7.send_blocking(Msg::FieldFocus);
+        });
+        field.add_controller(focus);
+        shell.add_entry(&field_box, &field, field_key, true);
+        PanelUi { shell, field_box, field, field_changed, report: None }
+    }
+
+    pub fn show(&mut self, source: Source) {
+        self.shell.show(source);
+    }
+
+    pub fn hide(&mut self) {
+        self.shell.hide();
+        self.set_field_text("");
+        self.field_box.set_visible(false);
+        self.report = None;
+    }
+
+    /// Text des Eingabefelds setzen, ohne dass `changed` ihn als Eingabe meldet
+    pub(crate) fn set_field_text(&self, t: &str) {
+        if self.field.text() == t {
+            return;
+        }
+        self.field.block_signal(&self.field_changed);
+        self.field.set_text(t);
+        self.field.unblock_signal(&self.field_changed);
+    }
+
+    /// Fokus ins Eingabefeld (Cursor ans Ende) bzw. heraus (`Effect::Field`)
+    pub fn field_focus(&self, on: bool) {
+        if on {
+            if !field_has_focus(&self.field) {
+                // ohne Markieren: `grab_focus` markierte den ganzen Inhalt (`gtk-entry-select-on-focus`), und die
+                // Markierung böte das ungefilterte Symptom als PRIMARY an (Durchsicht W4, F1)
+                self.field.grab_focus_without_selecting();
+            }
+            self.field.set_position(-1);
+        } else if field_has_focus(&self.field) {
+            gtk::prelude::GtkWindowExt::set_focus(&self.window, None::<&gtk::Widget>);
+        }
+    }
+
+    /// Neuaufbau beginnen: Inhalt, Knöpfe und Bedienflächen leeren (✕ bleibt); `keep` (ein Kind des Inhalts) bleibt stehen, samt seiner gemessenen Größe (Bericht der
+    /// Diagnose bei ↑/↓)
+    pub(crate) fn begin_keeping(&mut self, source: Source, view: String, keep: Option<&gtk::Widget>) -> bool {
+        let changed = self.shell.begin_keeping(source, view, keep);
+        if keep.is_none() {
+            self.report = None;
+        }
+        changed
+    }
+
+    // Forwarders to the shell for what the views change (no resets of the parts above are involved)
+
+    pub(crate) fn finish(&mut self, active: Option<&str>, changed: bool, shrink: bool) {
+        self.shell.finish(active, changed, shrink);
+    }
+
+    pub fn fit_pending(&mut self) {
+        self.shell.fit_pending();
+    }
+
+    pub(crate) fn button(&mut self, it: &Item) -> gtk::Box {
+        self.shell.button(it)
+    }
+
+    pub(crate) fn start_secs(&mut self) {
+        self.shell.start_secs();
+    }
+
+    pub(crate) fn stop_secs(&mut self) {
+        self.shell.stop_secs();
+    }
+
+    pub(crate) fn set_secs(&mut self, l: gtk::Label) {
+        self.shell.set_secs(l);
+    }
+
+    pub fn set_lock_off(&mut self, off: bool) -> bool {
+        self.shell.set_lock_off(off)
+    }
+
+    pub(crate) fn insert_item(&mut self, id: String, w: gtk::Widget) {
+        self.shell.insert_item(id, w);
+    }
+
+    pub(crate) fn set_title(&mut self, t: &str) {
+        self.shell.set_title(t);
+    }
+
+    pub fn highlight_active(&mut self, active: Option<&str>) {
+        self.shell.highlight_active(active);
+    }
+
+    pub fn scroll(&mut self, s: Scroll) {
+        self.shell.scroll(s);
+    }
+}

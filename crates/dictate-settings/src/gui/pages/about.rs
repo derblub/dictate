@@ -32,9 +32,10 @@ use crate::gui::widgets::logo;
 use crate::gui::App;
 use egui::{FontFamily, Ui};
 
-fn open(url: &str) {
+fn open(app: &mut App, url: &str) {
     // Ohne Shell: die URL ist ein eigenes Argument
-    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    let started = std::process::Command::new("xdg-open").arg(url).spawn();
+    app.link_error = started.err().map(|e| format!("The link did not open, xdg-open does not start: {e}"));
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
@@ -51,7 +52,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.label(body("Daniel Kurdoghlian"));
         ui.label(secondary("Pushing Pixels, Vienna"));
         if link(ui, "pushingpixels.at") {
-            open("https://pushingpixels.at");
+            open(app, "https://pushingpixels.at");
         }
     });
 
@@ -59,8 +60,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     if url.starts_with("http://") || url.starts_with("https://") {
         ui.add_space(48.0);
         if link(ui, "Support dictate") {
-            open(&url);
+            open(app, &url);
         }
+    }
+    if let Some(m) = &app.link_error {
+        ui.add_space(16.0);
+        ui.add(egui::Label::new(text(m, Size::Small, FontFamily::Proportional, th().error)).wrap());
     }
 }
 

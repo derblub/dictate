@@ -120,58 +120,59 @@ check "media M6: a quick follow-up keeps the player paused in between" test "$(f
 check "media M6: the player is resumed after the last recording" nested_wait 4 fm_at_least qqalpha Play $((play0 + 1))
 settle_media
 
-# --- M7. Hängende Player: Halten und Loslassen bleiben so schnell wie sonst ----------------------------------------------
-# Eine Messung (Drücken bis `start`, Loslassen bis `stop` am Daemon) mit den Werten in dt_start/dt_stop; Kontrolle ohne Hänger
-# unmittelbar davor, damit nur der Hänger den Unterschied macht (Zustand der Oberfläche und Last gleich)
-measure_hold() {
-    local st0 sp0 t
-    st0=$(count start)
-    t=$(now_ns)
-    hold_down
-    nested_wait 3 at_least start $((st0 + 1)) || return 1
-    dt_start=$((($(last_ns start) - t) / 1000000))
-    sleep 1.0
-    sp0=$(count stop)
-    t=$(now_ns)
-    hold_up
-    nested_wait 3 at_least stop $((sp0 + 1)) || return 1
-    dt_stop=$((($(last_ns stop) - t) / 1000000))
-    sleep 0.4
-}
-measure_hold || bad "media M7: control recording"
-dt_start_ctl=$dt_start dt_stop_ctl=$dt_stop
-settle_media
-kill -STOP "${FM_PID[qqalpha]}"
-measure_hold || bad "media M7: recording with a hung player"
-dt_start_hung=$dt_start dt_stop_hung=$dt_stop
-check "media M7: start with a hung player is as fast as without ($dt_start_hung ms against $dt_start_ctl ms)" test "$dt_start_hung" -lt $((dt_start_ctl + 250))
-check "media M7: stop with a hung player is as fast as without ($dt_stop_hung ms against $dt_stop_ctl ms)" test "$dt_stop_hung" -lt $((dt_stop_ctl + 250))
-check "media M7: dictate-ui is alive" ui_alive
-kill -CONT "${FM_PID[qqalpha]}"
-settle_media
+# --- M7. The daemon starts before the media check and stops while the player is still blocking it.
+# The fake releases the key inside the unanswered call. A synchronous call on the GTK thread
+# would put the end of the check before Stop. Only the harness watchdog uses wall time.
 fm_stop qqalpha
-sleep 0.3
-# ein Player, der Pause nie beantwortet
-fm_start qqdelta Playing FAKE_MPRIS_HANG=pause
-measure_hold || bad "media M7: recording with a player that never answers Pause"
-dt_start_hang=$dt_start dt_stop_hang=$dt_stop
-check "media M7: a player that never answers Pause costs nothing ($dt_start_hang ms start, $dt_stop_hang ms stop, control $dt_start_ctl/$dt_stop_ctl)" test "$dt_start_hang" -lt $((dt_start_ctl + 250)) -a "$dt_stop_hang" -lt $((dt_stop_ctl + 250))
-check "media M7: it was asked to pause" test "$(fm_n qqdelta Pause)" -ge 1
-settle_media
+media_order() {
+    tail -n "+$1" "$UI_LOG" | awk '
+        /daemon Start: ok/ { start = NR }
+        /media: pause check started/ { began = NR }
+        /daemon Stop: ok/ { stop = NR }
+        /media: pause check finished/ { done = NR }
+        END { exit !(start && start < began && began < stop && stop < done) }'
+}
+hold_with_hung_player() {
+    local player=$1 mode=$2 first st0 sp0
+    fm_start "$player" Playing FAKE_MPRIS_HANG="$mode" FAKE_MPRIS_KEYS="$KEYS" || return 1
+    first=$(($(wc -l <"$UI_LOG") + 1))
+    st0=$(count start)
+    sp0=$(count stop)
+    hold_down
+    check "media M7 ($mode): recording starts" nested_wait 3 at_least start $((st0 + 1))
+    check "media M7 ($mode): the player releases the key inside the call" nested_wait 4 fm_at_least "$player" released 1
+    check "media M7 ($mode): recording stops" nested_wait 3 at_least stop $((sp0 + 1))
+    check "media M7 ($mode): Start, media check, Stop, end of check" nested_wait 4 media_order "$first"
+    hold_up
+    fm_stop "$player"
+    settle_media
+}
+hold_with_hung_player qqblocked status || bad "media M7: unresponsive player"
+hold_with_hung_player qqdelta pause || bad "media M7: unresponsive Pause"
+check "media M7: dictate-ui is alive" ui_alive
 st0=$(count start)
 hold_down
 check "media M7: a recording right after still works" nested_wait 3 at_least start $((st0 + 1))
+sp0=$(count stop)
 hold_up
-sleep 0.4
-fm_stop qqdelta
+check "media M7: the recording stops before M8" nested_wait 3 at_least stop $((sp0 + 1))
+check "media M7: overlay hidden before M8" nested_wait 5 overlay_down
 
 # --- M8. Beenden (SIGTERM) während der Aufnahme setzt fort -----------------------------------------------------------------
-fm_start qqepsilon Playing
+check "media M8: player ready" fm_start qqepsilon Playing FAKE_MPRIS_HANG=reply
+cancel0=$(count cancel)
 hold_down
-nested_wait 4 fm_at_least qqepsilon Pause 1
-kill -TERM "$UI_PID"
+# Signal after the player has paused, without waiting for the UI to finish its bus job.
+check "media M8: player paused with the reply outstanding" nested_wait 4 fm_at_least qqepsilon 'paused without reply' 1
+check "media M8: send SIGTERM" kill -TERM "$UI_PID"
 check "media M8: SIGTERM during a recording resumes the player" nested_wait 4 fm_at_least qqepsilon Play 1
-nested_wait 5 bash -c "! kill -0 $UI_PID 2>/dev/null"
+ui_exited() { ! ui_alive; }
+nested_wait 5 ui_exited || { echo "FAILED: media M8: UI did not exit"; exit 1; }
+check "media M8: UI exits cleanly" wait "$UI_PID"
+UI_PID=""
+check "media M8: control socket removed" test ! -e "$NESTED_RT/dictate/ui.sock"
+check "media M8: recording cancelled" at_least cancel $((cancel0 + 1))
+check "media M8: resumed exactly once" test "$(fm_n qqepsilon Play)" -eq 1
 hold_up
 cp "$UI_LOG" "$D/ui-media-sigterm.log"
 fm_stop qqepsilon
@@ -212,4 +213,4 @@ check "media M11: no player name, title or state in any dictate-ui log of this s
 fm_stop qqbeta
 # Oberfläche wieder wie die übrigen Abschnitte sie erwarten
 restart_ui media-end || bad "media: restart dictate-ui"
-echo "media timing (ms): start $dt_start_ok (M2) / control $dt_start_ctl / hung $dt_start_hung / pause hangs $dt_start_hang; stop $dt_stop_ok (M2) / $dt_stop_ctl / $dt_stop_hung / $dt_stop_hang"
+echo "media timing (ms, M2): start $dt_start_ok, stop $dt_stop_ok"

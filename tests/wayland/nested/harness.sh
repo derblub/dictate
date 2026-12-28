@@ -255,7 +255,17 @@ EOF
         sway -c "$NESTED_DIR/sway.conf" >"$NESTED_DIR/sway.log" 2>&1 &
     NESTED_SWAY_PID=$!
     NESTED_PIDS+=($!)
-    nested_wait 10 compgen -G "$NESTED_RT/sway-ipc.*.sock" || { nested_log "sway did not start"; return 1; }
+    nested_wait 10 compgen -G "$NESTED_RT/sway-ipc.*.sock" || {
+        if ! kill -0 "$NESTED_SWAY_PID" 2>/dev/null; then
+            local rc=0
+            wait "$NESTED_SWAY_PID" || rc=$?
+            unset 'NESTED_PIDS[-1]'
+            nested_log "sway exited with status $rc before opening its socket"
+        else
+            nested_log "sway did not open its socket"
+        fi
+        return 1
+    }
     NESTED_SWAYSOCK="$(compgen -G "$NESTED_RT/sway-ipc.*.sock" | head -n 1)"
     NESTED_SWAY_WL="$(cd "$NESTED_RT" && compgen -G 'wayland-[0-9]' | head -n 1)"
     [[ -n $NESTED_SWAY_WL ]] || { nested_log "no sway wayland socket"; return 1; }
@@ -308,6 +318,8 @@ nested_down() {
     NESTED_PGIDS=()
     local leftover
     leftover="$(fuser "$NESTED_RT" 2>/dev/null | tr -s ' ')"
+    # a user manager of its own (scope.sh) leaves a folder without write permission
+    [[ -d $NESTED_RT/systemd/inaccessible ]] && chmod -R u+rwx -- "$NESTED_RT/systemd/inaccessible"
     [[ -n ${NESTED_KEEP:-} ]] || rm -rf -- "${NESTED_DIR:?}"
     if ((${#alive[@]})) || [[ -n $leftover ]]; then
         nested_log "teardown left processes: ${alive[*]} $leftover"

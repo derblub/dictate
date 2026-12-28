@@ -30,22 +30,16 @@ mod daemon_common;
 mod mock_http;
 
 use dictate::config::AiCfg;
-use dictate::pipeline::ai::{list_models, rewrite, rewrite_as, with_guard, AiError, INPUT_GUARD};
+use dictate_ai::{list_models, rewrite, rewrite_as, with_guard, AiError, INPUT_GUARD};
 use mock_http::*;
 use serde_json::json;
-use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
 
 fn cfg(provider: &str, url: &str) -> AiCfg {
     AiCfg { provider: provider.into(), endpoint: url.into(), model: "m1".into(), timeout_ms: 2000, ..AiCfg::default() }
 }
 
-fn key_file(mode: u32) -> String {
-    let p = daemon_common::temp_dir().join("key");
-    std::fs::write(&p, "sk-secret-123\n").unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
-    p.display().to_string()
-}
+use daemon_common::key_file;
 
 fn ollama_reply(t: &str) -> Resp {
     Resp::ok(json!({"message": {"role": "assistant", "content": t}}))
@@ -568,7 +562,7 @@ fn real_anthropic_register_and_no_answers() {
 #[test]
 #[ignore]
 fn real_anthropic_thinking_needs_no_retry() {
-    use dictate::pipeline::ai::thinking_for;
+    use dictate_ai::thinking_for;
     // Opus 5.5 lässt sich nicht abschalten: effort low und Reserve in max_tokens, die Antwort muss trotzdem ganz sein
     for model in ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"] {
         let before = thinking_for(model);
@@ -694,7 +688,7 @@ fn auth_errors_do_not_wait_for_the_body() {
 
 #[test]
 fn cancel_closes_the_connection_without_a_lingering_request() {
-    use dictate::pipeline::ai::rewrite_with;
+    use dictate_ai::rewrite_with;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     // Der Server antwortet nie; nach dem Abbruch muss er das Schließen sofort sehen (früher lief ein Thread mit offener
@@ -716,7 +710,7 @@ fn cancel_closes_the_connection_without_a_lingering_request() {
 
 #[test]
 fn error_body_respects_cancel() {
-    use dictate::pipeline::ai::rewrite_with;
+    use dictate_ai::rewrite_with;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     // Fehlerstatus mit hängendem Körper: Abbruch bleibt Abbruch (nicht „HTTP 500“)
@@ -736,10 +730,16 @@ fn error_body_respects_cancel() {
 
 #[test]
 fn connection_errors_name_only_the_host() {
-    let e = rewrite(&cfg("ollama", "http://127.0.0.1:1/secret/path?token=abc"), "clean", "hello").unwrap_err().to_string();
-    assert!(e.starts_with("cannot reach server 127.0.0.1"), "{e}");
-    for leak in ["secret", "token", "abc", "/path", "http://"] {
-        assert!(!e.contains(leak), "{leak} leaked: {e}");
+    // an address with a query is refused before any connection, and that text does not name it either
+    for (endpoint, start) in [
+        ("http://127.0.0.1:1/secret/path", "cannot reach server 127.0.0.1"),
+        ("http://127.0.0.1:1/secret/path?token=abc", "ai.endpoint must not contain ? or #"),
+    ] {
+        let e = rewrite(&cfg("ollama", endpoint), "clean", "hello").unwrap_err().to_string();
+        assert!(e.starts_with(start), "{e}");
+        for leak in ["secret", "token", "abc", "/path", "http://"] {
+            assert!(!e.contains(leak), "{leak} leaked: {e}");
+        }
     }
 }
 
@@ -760,7 +760,7 @@ fn key_is_never_sent_over_plain_http_to_a_foreign_host() {
 
 #[test]
 fn cancel_ends_the_call_without_waiting_for_the_timeout() {
-    use dictate::pipeline::ai::rewrite_with;
+    use dictate_ai::rewrite_with;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     let m = Mock::start(|_| ollama_reply("late").delayed(5000));
@@ -801,9 +801,9 @@ fn replies_are_sanitized_before_typing() {
     // Umbrüche der Eingabe (Sprachbefehl „neuer Absatz“) bleiben, wenn nicht mehr werden
     let m = Mock::start(|_| ollama_reply("Hello.\n\nWorld."));
     assert_eq!(rewrite(&cfg("ollama", &m.url), "clean", "hello\n\nworld").unwrap(), "Hello.\n\nWorld.");
-    // mehr Umbrüche als die Eingabe: zusammenziehen
+    // more line breaks than the input: the input's paragraph stays, the added breaks become spaces
     let m = Mock::start(|_| ollama_reply("Hello.\n\n\nWorld.\nBye."));
-    assert_eq!(rewrite(&cfg("ollama", &m.url), "clean", "hello\n\nworld").unwrap(), "Hello. World. Bye.");
+    assert_eq!(rewrite(&cfg("ollama", &m.url), "clean", "hello\n\nworld").unwrap(), "Hello.\n\nWorld. Bye.");
 }
 
 #[test]
@@ -825,7 +825,7 @@ fn length_limit_is_max_of_triple_and_plus_forty() {
 
 mod ask_tests {
     use super::*;
-    use dictate::pipeline::ai::{ask, AskOpts};
+    use dictate_ai::{ask, AskOpts};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
@@ -982,14 +982,17 @@ mod ask_tests {
         assert_eq!(e(&c, None, " \n\t", &opts(5)), "nothing to send");
         // OpenAI-kompatible Server haben kein Vorgabemodell
         let no_model = AiCfg { model: String::new(), ..cfg("openai", &m.url) };
-        assert_eq!(e(&no_model, None, "x", &opts(5)), "no AI model set (enter one on the AI page)");
-        assert_eq!(e(&no_model, Some(" "), "x", &opts(5)), "no AI model set (enter one on the AI page)");
+        assert_eq!(e(&no_model, None, "x", &opts(5)), "no AI model set (enter one in the AI settings, dictate-text settings)");
+        assert_eq!(e(&no_model, Some(" "), "x", &opts(5)), "no AI model set (enter one in the AI settings, dictate-text settings)");
         // Ein Modell, das der Server sicher nicht anbietet, geht gar nicht erst hinaus (der Fall aus dem Live-Test:
         // Preset Anthropic mit dem alten festen Vorgabemodell von Ollama)
         let wrong =
             AiCfg { preset: "anthropic".into(), provider: "anthropic".into(), endpoint: String::new(), model: "qwen2.5:7b-instruct".into(), ..c.clone() };
         assert!(e(&wrong, None, "x", &opts(5)).contains("is not a Claude model"));
         assert!(rewrite(&wrong, "clean", "x").unwrap_err().to_string().contains("is not a Claude model"));
+        // nor does a key that stands in the place of the model
+        let key = e(&c, Some(concat!("sk", "-ant-PRIVATE")), "x", &opts(5));
+        assert!(key.contains("looks like an API key") && !key.contains("PRIVATE"), "{key}");
         assert!(m.requests().is_empty());
     }
 
@@ -1062,7 +1065,7 @@ mod ask_tests {
         text: &str,
         o: AskOpts,
         cancel: Option<&Arc<AtomicBool>>,
-    ) -> (Result<dictate::pipeline::ai::Answer, AiError>, Vec<String>) {
+    ) -> (Result<dictate_ai::Answer, AiError>, Vec<String>) {
         let got = Mutex::new(Vec::new());
         let on = |d: &str| got.lock().unwrap().push(d.to_string());
         let r = ask(c, model, "Explain.", text, &o.on_delta(&on), cancel);
@@ -1329,9 +1332,9 @@ mod ask_tests {
     #[ignore]
     fn real_anthropic_ask_streams() {
         let cfg = real_cfg("claude-haiku-5-5");
-        let mut config = dictate::config::Config::default();
+        let mut config = dictate_actions::config::Config::default();
         config.actions.language = "en".into();
-        let explain = dictate::actions::find(&config, "explain").unwrap();
+        let explain = dictate_actions::catalog::find(&config, "explain").unwrap();
         let started = Instant::now();
         let got: Mutex<Vec<(u128, String)>> = Mutex::default();
         let on = |d: &str| got.lock().unwrap().push((started.elapsed().as_millis(), d.to_string()));
@@ -1350,9 +1353,9 @@ mod ask_tests {
     #[ignore]
     fn real_anthropic_ask() {
         let cfg = real_cfg("claude-haiku-5-5");
-        let mut config = dictate::config::Config::default();
+        let mut config = dictate_actions::config::Config::default();
         config.actions.language = "en".into();
-        let explain = dictate::actions::find(&config, "explain").unwrap();
+        let explain = dictate_actions::catalog::find(&config, "explain").unwrap();
         let started = Instant::now();
         let a = ask(&cfg, None, &explain.prompt, "TCP three-way handshake: SYN, SYN-ACK, ACK", &AskOpts::new(30_000, 600), None).unwrap();
         eprintln!("{} ms, truncated {}:\n{}", started.elapsed().as_millis(), a.truncated, a.text);

@@ -62,6 +62,7 @@ pub fn devices_with_key(class_input: &Path, key: usize) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
 
     #[test]
     fn bits_of_the_capability_mask() {
@@ -80,7 +81,7 @@ mod tests {
 
     #[test]
     fn only_devices_with_e() {
-        let root = std::env::temp_dir().join(format!("dictate-sysfs-test-{}", std::process::id()));
+        let root = TestDir::at(std::env::temp_dir().join(format!("dictate-sysfs-test-{}", std::process::id())));
         for (n, caps) in [("event2", "0 fffffffffffffffe"), ("event10", "40000 0"), ("event1", "1f0000 0 0 0 0"), ("mouse0", "fffe")] {
             let d = root.join(n).join("device/capabilities");
             std::fs::create_dir_all(&d).unwrap();
@@ -90,6 +91,5 @@ mod tests {
                                                                // event10: Bit 18 im zweiten Wort von hinten = Taste 82, nicht E
         assert_eq!(devices_with_key(&root, 18), Some(vec!["event2".to_string()]));
         assert_eq!(devices_with_key(&root.join("missing"), 18), None);
-        std::fs::remove_dir_all(&root).unwrap();
     }
 }

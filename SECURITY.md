@@ -28,7 +28,7 @@ upstream, and tell me too if dictate needs to react), and anything that already 
 
 ## What dictate does with your data
 
-Speech recognition runs on your own GPU, and no audio leaves the machine. The default AI server is a local Ollama:
+Speech recognition runs on your own GPU or CPU, and no audio leaves the machine. The default AI server is a local Ollama:
 text leaves the machine only if you choose a cloud provider, with your own key. The section
 [Privacy and security](README.md#privacy-and-security) in the README describes what is sent, what is filtered and
 what is never logged.

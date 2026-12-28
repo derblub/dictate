@@ -28,13 +28,46 @@
 //! [`th`] (Rollen der Noctalia-Palette), Ecken nach Lesart L42 ([`CHIP`], [`CONTROL`]).
 
 use crate::theme::*;
+use egui::emath::Numeric;
 use egui::{pos2, vec2, Color32, CornerRadius, FontFamily, Layout, Margin, Rect, Response, RichText, Sense, Stroke, StrokeKind, TextStyle, Ui, Vec2};
+
+/// The languages that a user chooses from, for dictation and for answers: code and name.
+pub const LANGUAGES: [(&str, &str); 14] = [
+    ("de", "German"),
+    ("en", "English"),
+    ("fr", "French"),
+    ("es", "Spanish"),
+    ("it", "Italian"),
+    ("nl", "Dutch"),
+    ("pl", "Polish"),
+    ("pt", "Portuguese"),
+    ("cs", "Czech"),
+    ("sv", "Swedish"),
+    ("tr", "Turkish"),
+    ("ru", "Russian"),
+    ("uk", "Ukrainian"),
+    ("auto", "Detect automatically"),
+];
 
 pub fn page_header(ui: &mut Ui, title: &str, intro: &str) {
     ui.label(text(title, Size::Title, fam_title(), th().text));
     ui.add_space(4.0);
     ui.add(egui::Label::new(secondary(intro)).wrap());
     ui.add_space(32.0);
+}
+
+/// The part of the window that messages outside the page may take at most
+const MESSAGES_PART: f32 = 0.25;
+
+/// Messages above or below the page: as high as they are, but at most a quarter of the window, and then with a scroll bar of
+/// their own. So the page and its buttons stay usable however long a message is. `what` stands for the text: another one
+/// starts at its top.
+pub fn messages<R>(ui: &mut Ui, what: impl std::hash::Hash + std::fmt::Debug, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let max = ui.ctx().content_rect().height() * MESSAGES_PART;
+    // not limited by the height that the messages had in the last frame
+    let place = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), max));
+    let area = egui::ScrollArea::vertical().id_salt(("messages", egui::IdSalt::new(what))).max_height(max).auto_shrink([false, true]);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(place), |ui| area.show(ui, add).inner).inner
 }
 
 /// Gruppe: Label (0,8 em, Gewicht 600, Nebentext; L40), darunter der Inhalt, danach 32 px Abstand. Keine Kästen.
@@ -48,7 +81,7 @@ pub fn group<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 /// Feld mit Label (1 em, Nebentext) darüber, optionalem Hinweis und Fehlermeldung (0,85 em) darunter.
 pub fn field<R>(ui: &mut Ui, label: &str, hint: Option<&str>, err: Option<&str>, add: impl FnOnce(&mut Ui, bool) -> R) -> R {
-    ui.label(secondary(label));
+    let top = ui.label(secondary(label)).rect;
     ui.add_space(0.0);
     let r = add(ui, err.is_some());
     if let Some(h) = hint {
@@ -56,15 +89,24 @@ pub fn field<R>(ui: &mut Ui, label: &str, hint: Option<&str>, err: Option<&str>,
     }
     if let Some(e) = err {
         ui.add_space(0.0);
-        ui.add(egui::Label::new(text(e, Size::Small, FontFamily::Proportional, th().error)).wrap());
+        let message = field_error(ui, e).rect;
+        crate::reveal::refused_field(ui, top, message);
     }
     ui.add_space(16.0);
     r
 }
 
+/// What is wrong with a field, in red below it. A refused save scrolls there ([`crate::reveal`]).
+pub fn field_error(ui: &mut Ui, msg: &str) -> Response {
+    let r = ui.add(egui::Label::new(text(msg, Size::Small, FontFamily::Proportional, th().error)).wrap());
+    crate::layout_log::note(ui, || "field.error".into(), &r);
+    crate::reveal::refused_at(ui, r.rect);
+    r
+}
+
 /// Rahmen eines Feldes wird rot, wenn ein Fehler anliegt.
 fn error_scope<R>(ui: &mut Ui, error: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.scope(|ui| {
+    let out = ui.scope(|ui| {
         if error {
             let w = &mut ui.style_mut().visuals.widgets;
             for s in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
@@ -73,8 +115,11 @@ fn error_scope<R>(ui: &mut Ui, error: bool, add: impl FnOnce(&mut Ui) -> R) -> R
             ui.style_mut().visuals.selection.stroke = Stroke::new(1.0, th().error);
         }
         add(ui)
-    })
-    .inner
+    });
+    if error {
+        crate::reveal::refused_at(ui, out.response.rect);
+    }
+    out.inner
 }
 
 pub fn text_edit(ui: &mut Ui, val: &mut String, error: bool, width: f32) -> Response {
@@ -90,20 +135,57 @@ pub fn text_edit_hint(ui: &mut Ui, val: &mut String, hint: &str, error: bool, wi
 
 /// Wie [`mono_edit`], bei leerem Feld mit grauem Platzhalter `hint`.
 pub fn mono_edit_hint(ui: &mut Ui, val: &mut String, hint: &str, error: bool, width: f32) -> Response {
-    error_scope(ui, error, |ui| {
-        ui.add(
-            egui::TextEdit::singleline(val)
-                .font(TextStyle::Monospace)
-                .hint_text(RichText::new(hint).color(th().soft))
-                .desired_width(width)
-                .margin(Margin::symmetric(16, 10)),
-        )
-    })
+    error_scope(ui, error, |ui| ui.add(mono_field(val, hint, width)))
 }
 
-/// Warnung unter einem Feld: nicht blockierend, daher hellgrau statt rot.
+fn mono_field<'t>(val: &'t mut String, hint: &str, width: f32) -> egui::TextEdit<'t> {
+    egui::TextEdit::singleline(val)
+        .font(TextStyle::Monospace)
+        .hint_text(RichText::new(hint).color(th().soft))
+        .desired_width(width)
+        .margin(Margin::symmetric(16, 10))
+}
+
+/// [`mono_edit_hint`] that shows dots while `hides` says so of its content, which may be a secret then.
+///
+/// The field takes its input while it is drawn, and [`egui::TextEdit::password`] counts from the next frame on. So the content is
+/// judged here each time the field lays it out, which it does after every single change. A frame in which it was a secret at any
+/// moment gives nothing to the clipboard, to PRIMARY or to assistive programs, and leaves nothing to undo.
+pub fn secret_edit_hint(ui: &mut Ui, val: &mut String, hint: &str, hides: fn(&str) -> bool, error: bool, width: f32) -> Response {
+    let before = hides(val);
+    let mut secret = before;
+    let sent = ui.output(|o| (o.commands.len(), o.events.len()));
+    let mut layouter = |ui: &Ui, content: &dyn egui::TextBuffer, _: f32| {
+        let hidden = hides(content.as_str());
+        secret |= hidden;
+        let shown = if hidden { dots(content.as_str()) } else { content.as_str().to_owned() };
+        // as the field does it without a layouter; the placeholder colour stands for the one of the field
+        let font = TextStyle::Monospace.resolve(ui.style());
+        let line_height = ui.fonts_mut(|f| f.row_height(&font)) + ui.spacing().extra_text_line_spacing;
+        let mut job = egui::text::LayoutJob::simple_singleline(shown, font, Color32::PLACEHOLDER);
+        job.keep_trailing_whitespace = true;
+        job.sections.iter_mut().for_each(|s| s.format.line_height = Some(line_height));
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
+    let mut out = error_scope(ui, error, |ui| mono_field(val, hint, width).password(before).layouter(&mut layouter).show(ui));
+    if secret || hides(val) {
+        ui.output_mut(|o| {
+            o.commands.truncate(sent.0);
+            o.events.truncate(sent.1);
+        });
+        ui.ctx().accesskit_node_builder(out.response.id, |node| node.set_value(if hides(val) { dots(val) } else { val.clone() }));
+        out.state.clear_undoer();
+    }
+    out.response.response
+}
+
+fn dots(s: &str) -> String {
+    "•".repeat(s.chars().count())
+}
+
+/// Warnung unter einem Feld: nicht blockierend, daher hellgrau statt rot. `msg` is a whole sentence.
 pub fn field_warning(ui: &mut Ui, msg: &str) {
-    ui.add(egui::Label::new(text(format!("Check: {msg}"), Size::Small, FontFamily::Proportional, th().text)).wrap());
+    ui.add(egui::Label::new(text(msg, Size::Small, FontFamily::Proportional, th().text)).wrap());
 }
 
 pub fn mono_edit(ui: &mut Ui, val: &mut String, error: bool, width: f32) -> Response {
@@ -114,8 +196,9 @@ pub fn text_area(ui: &mut Ui, val: &mut String, rows: usize, error: bool, width:
     error_scope(ui, error, |ui| ui.add(egui::TextEdit::multiline(val).desired_rows(rows).desired_width(width).margin(Margin::symmetric(16, 12))))
 }
 
-/// Zahlenfeld (Ziehen oder Tippen) mit Einheit.
-pub fn number<N: egui::emath::Numeric>(ui: &mut Ui, val: &mut N, min: N, max: N, suffix: &str, error: bool) -> Response {
+/// Zahlenfeld (Ziehen oder Tippen) mit Einheit. `limits` are those of the program that reads the setting, never narrower ones:
+/// the field moves a value outside of them to the nearest one as soon as it is drawn.
+pub fn number<N: Numeric, L: Numeric>(ui: &mut Ui, val: &mut N, (min, max): (L, L), suffix: &str, error: bool) -> Response {
     error_scope(ui, error, |ui| {
         ui.scope(|ui| {
             ui.spacing_mut().button_padding = vec2(16.0, 10.0);
@@ -213,7 +296,7 @@ pub fn chips(ui: &mut Ui, val: &mut String, options: &[(&str, String)]) -> bool 
 }
 
 /// Slider: Spur 8 px rund in Linienfarbe, Füllung Akzent, Daumen 24 px rund. Gibt `true` bei Änderung.
-pub fn slider(ui: &mut Ui, val: &mut f64, min: f64, max: f64, step: f64, width: f32) -> bool {
+pub fn slider(ui: &mut Ui, val: &mut f64, (min, max): (f64, f64), step: f64, width: f32) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click_and_drag());
     let mut changed = false;
     if resp.dragged() || resp.clicked() {
@@ -251,6 +334,7 @@ enum Kind {
 
 fn button(ui: &mut Ui, label: &str, kind: Kind, enabled: bool) -> Response {
     let color = match kind {
+        Kind::Primary if !enabled => th().disabled_button().1,
         Kind::Primary => th().on_accent,
         Kind::Secondary => th().text,
     };
@@ -265,7 +349,7 @@ fn button(ui: &mut Ui, label: &str, kind: Kind, enabled: bool) -> Response {
     match kind {
         // Gefüllter Knopf wie bei Material 3 ohne Glühen und Schatten; Hover als Zustandsschicht `on_primary` 8 %
         Kind::Primary => {
-            p.rect_filled(rect, CONTROL, th().accent.gamma_multiply(fade));
+            p.rect_filled(rect, CONTROL, if enabled { th().accent } else { th().disabled_button().0 });
             if enabled && resp.hovered() {
                 p.rect_filled(rect, CONTROL, with_alpha(th().on_accent, STATE_LAYER));
             }
@@ -275,7 +359,7 @@ fn button(ui: &mut Ui, label: &str, kind: Kind, enabled: bool) -> Response {
             p.rect_stroke(rect, CONTROL, Stroke::new(1.0, c.gamma_multiply(fade)), StrokeKind::Inside);
         }
     }
-    p.galley(rect.center() - galley.size() / 2.0, galley, color.gamma_multiply(fade));
+    p.galley(rect.center() - galley.size() / 2.0, galley, if kind == Kind::Primary { color } else { color.gamma_multiply(fade) });
     if enabled {
         if let Kind::Primary = kind {
             if resp.has_focus() {
@@ -304,6 +388,7 @@ pub fn link_button(ui: &mut Ui, label: &str) -> Response {
             .stroke(Stroke::NONE)
             .min_size(vec2(0.0, 40.0)),
     );
+    focus_ring(ui, &r, r.rect, CONTROL);
     r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -403,6 +488,8 @@ pub fn string_list_flagged(
 ) -> bool {
     let mut changed = false;
     let mut remove = None;
+    // in the smallest window the button beside the field needs its place too
+    let width = width.min(ui.available_width() - 96.0);
     for (i, item) in items.iter_mut().enumerate() {
         ui.horizontal(|ui| {
             let err = bad(i);
@@ -417,7 +504,9 @@ pub fn string_list_flagged(
         items.remove(i);
         changed = true;
     }
-    if secondary_button(ui, add_label).clicked() {
+    let add = secondary_button(ui, add_label);
+    crate::layout_log::note(ui, || "list.add".into(), &add);
+    if add.clicked() {
         items.push(String::new());
         changed = true;
     }

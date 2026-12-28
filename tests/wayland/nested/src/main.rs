@@ -136,6 +136,8 @@ fn key(name: &str) -> Option<u32> {
         match c {
             '-' => return Some(12),
             '.' => return Some(52),
+            '/' => return Some(53),
+            ';' => return Some(39),
             _ => {}
         }
     }
@@ -153,10 +155,12 @@ fn key(name: &str) -> Option<u32> {
         "bracketright" => 27,
         "return" => 28,
         "space" => 57,
+        "capslock" => 58,
         "up" => 103,
         "pageup" => 104,
         "left" => 105,
         "right" => 106,
+        "end" => 107,
         "down" => 108,
         "pagedown" => 109,
         "dot" => 52,

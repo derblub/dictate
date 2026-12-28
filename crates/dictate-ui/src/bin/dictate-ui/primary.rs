@@ -39,10 +39,10 @@
 //! Zwischenablage nach Entscheidung 10). Inhalt nie loggen, nur Längen.
 
 use crate::clip::read_offer;
-use crate::config::ACTIONS_MAX_CHARS;
 use crate::selection::{MAX_BYTES, TIMEOUT};
 use crate::wl::{Wl, HINT};
 use dictate_guard::{wipe_bytes, SecretText};
+use dictate_protocol::ACTIONS_MAX_CHARS;
 use std::time::Instant;
 use tracing::debug;
 
@@ -111,7 +111,12 @@ pub fn decode(bytes: Vec<u8>, latin1: bool) -> Result<SecretText, String> {
 }
 
 #[cfg(test)]
+#[path = "../../../../../tests/source_scan/mod.rs"]
+mod source_scan;
+
+#[cfg(test)]
 mod tests {
+    use super::source_scan::{code, strip_comments, test_module};
     use super::*;
 
     #[test]
@@ -119,61 +124,6 @@ mod tests {
         assert_eq!(decode("Grüße".as_bytes().to_vec(), false).unwrap().as_str(), "Grüße");
         assert!(decode(vec![0x47, 0xfc], false).is_err());
         assert_eq!(decode(vec![0x47, 0xfc], true).unwrap().as_str(), "Gü");
-    }
-
-    /// Quelltext ohne Kommentare und ohne Testmodul. Geschnitten wird nur am Testmodul (`#[cfg(test)]` vor
-    /// `mod tests`), nicht an einem anderen `#[cfg(test)]` (seit W5 etwa in `niri::socket`): sonst bliebe der Rest der
-    /// Datei ungeprüft. `//` beginnt nur außerhalb von Strings einen Kommentar (W5 Durchsicht H1: sonst verschwand
-    /// `let u = "https://x"; Command::new(p)` hinter der Adresse)
-    fn code(src: &str) -> String {
-        let body = test_module(src).map_or(src, |i| &src[..i]);
-        strip_comments(body)
-    }
-
-    /// Entfernt Zeilenkommentare außerhalb von String-Literalen (gewöhnliche mit Escapes, rohe `r#"…"#`, Zeichen `'"'`)
-    fn strip_comments(src: &str) -> String {
-        let b = src.as_bytes();
-        let mut out = String::with_capacity(src.len());
-        let mut i = 0;
-        let mut start = 0;
-        while i < b.len() {
-            match b[i] {
-                b'/' if b.get(i + 1) == Some(&b'/') => {
-                    out.push_str(&src[start..i]);
-                    while i < b.len() && b[i] != b'\n' {
-                        i += 1;
-                    }
-                    start = i;
-                    continue;
-                }
-                b'\'' if b.get(i + 2) == Some(&b'\'') || (b.get(i + 1) == Some(&b'\\') && b.get(i + 3) == Some(&b'\'')) => {
-                    // Zeichenliteral wie '"' oder '\"'
-                    i += if b[i + 1] == b'\\' { 4 } else { 3 };
-                    continue;
-                }
-                b'r' if matches!(b.get(i + 1), Some(b'"' | b'#')) && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_')) => {
-                    let mut j = i + 1;
-                    while b.get(j) == Some(&b'#') {
-                        j += 1;
-                    }
-                    if b.get(j) == Some(&b'"') {
-                        let end = format!("\"{}", "#".repeat(j - i - 1));
-                        i = src[j + 1..].find(&end).map_or(b.len(), |k| j + 1 + k + end.len());
-                        continue;
-                    }
-                }
-                b'"' => {
-                    i += 1;
-                    while i < b.len() && b[i] != b'"' {
-                        i += if b[i] == b'\\' { 2 } else { 1 };
-                    }
-                }
-                _ => {}
-            }
-            i += 1;
-        }
-        out.push_str(&src[start.min(src.len())..]);
-        out
     }
 
     #[test]
@@ -185,17 +135,6 @@ mod tests {
         assert_eq!(strip_comments("// nur Kommentar\nfn f() {}"), "\nfn f() {}");
     }
 
-    /// Anfang des Testmoduls: `#[cfg(test)]`, danach höchstens Attribute, dann `mod tests`
-    fn test_module(src: &str) -> Option<usize> {
-        src.match_indices("#[cfg(test)]").map(|(i, _)| i).find(|&i| {
-            let mut rest = src[i + "#[cfg(test)]".len()..].trim_start();
-            while rest.starts_with("#[") {
-                rest = rest.split_once('\n').map_or("", |(_, r)| r).trim_start();
-            }
-            rest.starts_with("mod tests")
-        })
-    }
-
     #[test]
     fn code_cuts_only_at_the_test_module() {
         let src = "fn a() {}\n#[cfg(test)]\nlet x = 1;\nCommand::new(x)\n#[cfg(test)]\n#[path = \"t.rs\"]\nmod tests;\nhidden";
@@ -203,7 +142,7 @@ mod tests {
         assert!(c.contains("Command::new(x)") && !c.contains("hidden"), "{c}");
         assert!(code("a // b\n#[cfg(test)]\nmod tests {\nhidden }").starts_with("a "));
         // jedes Modul mit Testmodul wird genau dort geschnitten
-        for (name, src) in MODULES {
+        for &(name, src) in MODULES.iter().chain(&SHARED) {
             if let Some(i) = test_module(src) {
                 assert!(src[i..].lines().take(3).any(|l| l.starts_with("mod tests")), "{name}");
             }
@@ -211,12 +150,12 @@ mod tests {
     }
 
     /// Alle Module des Binaries (`sources_stay_apart` prüft die Liste gegen den Ordner; ein neues muss dazu)
-    const MODULES: [(&str, &str); 18] = [
-        ("act.rs", include_str!("act.rs")),
+    const MODULES: [(&str, &str); 17] = [
+        ("launch.rs", include_str!("launch.rs")),
         ("app.rs", include_str!("app.rs")),
+        ("chosen.rs", include_str!("chosen.rs")),
         ("clip.rs", include_str!("clip.rs")),
-        ("diag.rs", include_str!("diag.rs")),
-        ("diag_view.rs", include_str!("diag_view.rs")),
+        ("diagnose.rs", include_str!("diagnose.rs")),
         ("link.rs", include_str!("link.rs")),
         ("lock.rs", include_str!("lock.rs")),
         ("mpris.rs", include_str!("mpris.rs")),
@@ -224,31 +163,49 @@ mod tests {
         ("niri.rs", include_str!("niri.rs")),
         ("output.rs", include_str!("output.rs")),
         ("overlay.rs", include_str!("overlay.rs")),
-        ("pal.rs", include_str!("pal.rs")),
-        ("pal_host.rs", include_str!("pal_host.rs")),
-        ("pal_view.rs", include_str!("pal_view.rs")),
-        ("panel.rs", include_str!("panel.rs")),
+        ("panel_link.rs", include_str!("panel_link.rs")),
         ("primary.rs", include_str!("primary.rs")),
+        ("scopes.rs", include_str!("scopes.rs")),
+        ("test_dir.rs", include_str!("test_dir.rs")),
         ("wl.rs", include_str!("wl.rs")),
     ];
 
+    /// The window of the panels, part of this binary until block 9c (`panel.rs`) and now the crate `dictate-gtk-panel`,
+    /// which only `dictate-ui` links: the same checks as the modules above (no process, no clipboard, no PRIMARY)
+    const SHARED: [(&str, &str); 1] = [("dictate-gtk-panel/src/lib.rs", include_str!("../../../../dictate-gtk-panel/src/lib.rs"))];
+
     /// Keine Shell (Sicherheitsregel 4, CLAUDE.md „Keine Shell“; bis W7 prüfte der Xephyr-Test das für Lua): Prozesse
     /// nur mit festem Programmnamen und argv, nie `sh -c`, nie die Kommandozeilen-Helfer von glib/gio, und die
-    /// niri-Kürzel nie mit `spawn-sh`. Seit W5 (Palette, 6g Regel 3) genau zwei Ausnahmen mit nicht festem Programm,
-    /// beide nur mit einem über den Suchpfad aufgelösten absoluten Pfad (`ui::pal_exec::Exe`/`Launch`, deren Felder nur
-    /// `pal_exec` setzen kann): ein `Command::new(exe.path())` in `pal_host.rs` (Kurzläufer) und ein `Action::Spawn` in
-    /// `niri.rs` (langlebige Programme, E10); `SpawnSh` nirgends. Die Teile ohne GTK (Bibliothek des Pakets,
-    /// `dictate-gtk-kit`, `ctl.rs` in `dictate-protocol`) starten gar keinen Prozess
+    /// niri-Kürzel nie mit `spawn-sh`. Seit Block 10c-2 führt das Overlay nichts mehr aus, was die Palette wählt (das tut
+    /// `dictate-palette-panel`, mit eigenem Test): hier bleibt genau ein `Action::Spawn` in `niri.rs` (das
+    /// Einstellungsfenster) und der eine feste Start eines Panel-Programms in `launch.rs`; `SpawnSh` nirgends. Die Teile ohne GTK (Bibliothek des Pakets,
+    /// `dictate-gtk-kit`, `ctl.rs` in `dictate-protocol`) und das Fenster der Panels (`dictate-gtk-panel`, block 9c)
+    /// starten gar keinen Prozess
     #[test]
     fn no_shell_anywhere() {
         const SHELLS: [&str; 5] = ["sh", "bash", "zsh", "dash", "fish"];
         let mut dynamic = Vec::new();
         let mut spawns = 0;
-        for (name, src) in MODULES {
+        for &(name, src) in MODULES.iter().chain(&SHARED) {
             let c = code(src);
             for (i, _) in c.match_indices("Command::new(") {
                 let arg = c[i + "Command::new(".len()..].trim_start();
                 if !arg.starts_with('"') {
+                    if name == "launch.rs" && arg.starts_with("exe);") {
+                        // the one start of a panel program (the text actions, the palette or the diagnosis): a name that
+                        // `program` returns for a kind, next to the overlay, with these arguments and no others
+                        assert!(c.contains("let exe = std::env::current_exe()?.with_file_name(program(start.kind));"));
+                        assert!(c.contains("command.args([\"open\", \"--from-overlay\"]);"));
+                        assert!(c.contains("command.arg(\"--fake-programs\").arg(dir);"));
+                        assert_eq!(c.matches("Command::new(").count(), 1);
+                        assert_eq!(c.matches("command.arg").count(), 2, "no other argument");
+                        let program = &c[c.find("fn program(").expect("fn program")..];
+                        let program = &program[..program.find("\n}").expect("end of program")];
+                        assert_eq!(program.matches('"').count(), 6, "program names only the three fixed programs: {program}");
+                        assert!(program.contains("\"dictate-actions\"") && program.contains("\"dictate-palette\""));
+                        assert!(program.contains("\"dictate-diagnose\""));
+                        continue;
+                    }
                     assert!(arg.starts_with("exe.path())"), "{name}: Command::new only with a fixed program name or a resolved Exe");
                     dynamic.push(name);
                     continue;
@@ -263,24 +220,40 @@ mod tests {
                 assert!(!c.contains(bad), "{name} starts a process through {bad}");
             }
             assert!(!c.contains("SpawnSh"), "{name} spawns through niri's shell");
-            // das Einstellungsfenster startet nur niri (`pal_exec::settings_launch`): als Kind erbte es die Härtung von
-            // `dictate-ui.service` (docs/systemd-hardening.md)
+            // an argv for niri is composed only in `pal_exec.rs` and `programs.rs` (block 10a: `Launch::new` is `pub` in
+            // `dictate-gtk-kit`, so no other module builds one), and the real search path of the session is read only by
+            // `main.rs` (`Programs::session` is empty only in the tests of the kit itself)
+            assert!(!c.contains("Launch::new("), "{name} composes a Launch");
+            assert!(name == "main.rs" || !c.contains("Programs::session("), "{name} reads the real search path");
+            // das Einstellungsfenster startet nur niri (`dictate_gtk_kit::programs::settings_launch`): als Kind erbte es die
+            // Härtung von `dictate-ui.service` (docs/systemd-hardening.md)
             assert!(!c.contains("Command::new(\"dictate-settings\")"), "{name} starts the settings window as a child");
             let n = c.matches("Action::Spawn").count();
             assert!(n == 0 || name == "niri.rs", "{name} spawns through niri");
             spawns += n;
         }
-        assert_eq!(dynamic, ["pal_host.rs"], "exactly one Command::new with a resolved program");
+        // since block 10c-2 the overlay executes nothing of the palette: no `Command::new` with a resolved program (the
+        // panel program has its own test of the same kind, `dictate-palette-panel`)
+        assert!(dynamic.is_empty(), "no Command::new with a resolved program in the overlay: {dynamic:?}");
         assert_eq!(spawns, 1, "exactly one niri Spawn");
-        // pal_host startet nur über `run_child`, und das nimmt nur ein `Exe`
-        let host = code(include_str!("pal_host.rs"));
-        assert!(host.contains("pub fn run_child(exe: &Exe, args: &[&str], timeout: Duration)"));
         let niri = code(include_str!("niri.rs"));
         assert!(niri.contains("pub fn spawn_at(path: &Path, launch: Launch)"));
         // die Teile ohne GTK (die Bibliothek dieses Pakets, die Teile in `dictate-gtk-kit` und der Steuer-Socket in
-        // `dictate-protocol`) starten nichts
+        // `dictate-protocol`) und das Fenster der Panels in `dictate-gtk-panel` (bis block 9c `panel.rs` hier) starten
+        // nichts
         let mut seen = 0;
-        for dir in ["src", "../dictate-gtk-kit/src", "../dictate-protocol/src"] {
+        // the palette panel (block 10c-2) joins the folders: it composes `Launch` in `pal_exec.rs`, reads the real search path
+        // in `main.rs`, starts the one short runner in `pal_host.rs` and spawns through niri in `niri.rs`; those four are the
+        // named exceptions below, nothing else of it may start a process (its own test, `no_shell_anywhere` of the panel,
+        // checks the same and more)
+        for dir in [
+            "src",
+            "../dictate-actions-panel/src",
+            "../dictate-palette-panel/src",
+            "../dictate-gtk-kit/src",
+            "../dictate-gtk-panel/src",
+            "../dictate-protocol/src",
+        ] {
             for e in std::fs::read_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(dir)).unwrap() {
                 let path = e.unwrap().path();
                 // `dictate-protocol` hat nur `ctl.rs` mit dem Kürzel-Client zu diesem Zweck; sein Draht-Client spricht den Daemon
@@ -290,9 +263,17 @@ mod tests {
                 seen += 1;
                 let c = code(&std::fs::read_to_string(&path).unwrap());
                 let name = path.display();
+                let file = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+                let panel = dir.contains("palette-panel");
                 for bad in ["Command::new", "process::Command", "SpawnSh", "Action::Spawn", "spawn_command_line", "Subprocess", "\"-c\""] {
-                    assert!(!c.contains(bad), "{name} contains {bad}");
+                    let named = panel && ((bad == "Command::new" && file == "pal_host.rs") || (bad == "Action::Spawn" && file == "niri.rs"));
+                    assert!(named || !c.contains(bad), "{name} contains {bad}");
                 }
+                assert!(matches!(file, "pal_exec.rs" | "programs.rs") || !c.contains("Launch::new("), "{name} composes a Launch");
+                assert!(
+                    matches!(file, "programs.rs" | "main.rs") && (file == "programs.rs" || panel) || !c.contains("Programs::session("),
+                    "{name} reads the real search path"
+                );
             }
         }
         assert!(seen > 20, "{seen} modules without GTK");
@@ -312,7 +293,7 @@ mod tests {
             .filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "rs"))
             .count();
         assert_eq!(listed, on_disk, "list every module of dictate-ui here");
-        for (name, src) in files {
+        for &(name, src) in files.iter().chain(&SHARED) {
             let c = code(src);
             let uses = |pat: &str| c.contains(pat);
             if uses("st.selection") || uses(".selection.") {
@@ -332,23 +313,28 @@ mod tests {
         let p = code(include_str!("primary.rs"));
         assert!(!p.contains("selection.clone") && !p.contains("st.selection"));
         // CLIPBOARD als Text nur für `explain_clipboard` (Lesart L8): gelesen in `clip.rs`, aufgerufen genau einmal im
-        // Ausgabe-Thread, angefordert genau einmal in `act.rs` und dort nur für die Quelle `clipboard`
+        // Ausgabe-Thread, angefordert genau einmal in `panel_link.rs` und dort nur für die Quelle `clipboard`
         let count = |name: &str, pat: &str| files.iter().filter(|(n, _)| *n == name).map(|(_, src)| code(src).matches(pat).count()).sum::<usize>();
-        for (name, src) in files {
+        for &(name, src) in files.iter().chain(&SHARED) {
             let c = code(src);
             if c.contains("read_clipboard_text(") {
                 assert!(["clip.rs", "output.rs"].contains(&name), "{name} reads the clipboard as text");
             }
             if c.contains(".read_clipboard(") {
-                assert_eq!(name, "act.rs", "{name} asks for the clipboard");
+                assert_eq!(name, "panel_link.rs", "{name} asks for the clipboard");
             }
             if c.contains("Cmd::ReadClipboard") {
                 assert_eq!(name, "output.rs", "{name} sends a clipboard read");
             }
+            // the selection is asked for by the built-in panel and by the panel session (block 9c-2b), nowhere else
+            if c.contains(".read_primary(") {
+                assert!(name == "panel_link.rs", "{name} asks for the selection");
+            }
         }
         assert_eq!(count("clip.rs", "fn read_clipboard_text("), 1);
         assert_eq!(count("output.rs", "read_clipboard_text("), 1, "one caller in the output thread");
-        assert_eq!(count("act.rs", ".read_clipboard("), 1, "one request in act.rs");
-        assert!(code(include_str!("act.rs")).contains("Source::Clipboard => out.read_clipboard(READ_WAIT)"), "only for the source clipboard");
+        assert_eq!(count("panel_link.rs", ".read_clipboard("), 1, "one request in panel_link.rs");
+        assert_eq!(count("panel_link.rs", ".read_primary("), 1, "one request of the panel session, after its window check");
+        assert!(code(include_str!("panel_link.rs")).contains("Source::Clipboard => out.read_clipboard(OUTPUT_WAIT, still)"), "only for the source clipboard");
     }
 }

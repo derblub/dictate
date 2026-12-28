@@ -49,13 +49,20 @@ use std::time::Instant;
 /// Settings of a dictation session. The caller builds them from its configuration (`dictate::core_options::session`);
 /// the core reads no configuration file and no environment. The streamer reads the passes, the phrase cutting, the gain,
 /// the blocklist and the prompt; [`crate::session::Session`] also reads the language, the length limit and the queue.
+/// Shortest `max_phrase_ms`. The configuration checks the same number (`dictate::config::limits::MAX_PHRASE_MS`; a test in
+/// `dictate::core_options` keeps both equal).
+pub const MIN_MAX_PHRASE_MS: u64 = 2000;
+
+/// Shortest `step_ms`, kept equal to `limits::STEP_MS` in the same way.
+pub const MIN_STEP_MS: u64 = 20;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionOptions {
-    /// Distance between two passes (at least 20 ms)
+    /// Distance between two passes (at least [`MIN_STEP_MS`])
     pub step_ms: u64,
     /// Silence after speech that commits a phrase
     pub commit_silence_ms: u64,
-    /// Longest phrase before a forced cut (at least 2000 ms)
+    /// Longest phrase before a forced cut (at least [`MIN_MAX_PHRASE_MS`])
     pub max_phrase_ms: u64,
     /// Highest gain for quiet inputs (`gain.rs`)
     pub max_gain_db: u32,
@@ -286,16 +293,16 @@ impl Streamer {
             tun,
             blocklist: opts.blocklist.clone(),
             initial_prompt: opts.initial_prompt.clone(),
-            step: ms(opts.step_ms).max(ms(20)),
+            step: ms(opts.step_ms.max(MIN_STEP_MS)),
             commit_silence: ms(opts.commit_silence_ms),
-            max_phrase: ms(opts.max_phrase_ms).max(ms(2000)),
+            max_phrase: ms(opts.max_phrase_ms.max(MIN_MAX_PHRASE_MS)),
             gain: InputGain::new(opts.max_gain_db),
             phrase: Vec::new(),
             phrase_origin: 0,
             ranges: Vec::new(),
             vad_upto: 0,
             since_tick: 0,
-            next_due: ms(opts.step_ms).max(ms(20)),
+            next_due: ms(opts.step_ms.max(MIN_STEP_MS)),
             committed: String::new(),
             confirmed: Vec::new(),
             prev_tail: Vec::new(),
@@ -314,9 +321,9 @@ impl Streamer {
     pub fn apply_options(&mut self, opts: &SessionOptions) {
         self.blocklist = opts.blocklist.clone();
         self.initial_prompt = opts.initial_prompt.clone();
-        self.step = ms(opts.step_ms).max(ms(20));
+        self.step = ms(opts.step_ms.max(MIN_STEP_MS));
         self.commit_silence = ms(opts.commit_silence_ms);
-        self.max_phrase = ms(opts.max_phrase_ms).max(ms(2000));
+        self.max_phrase = ms(opts.max_phrase_ms.max(MIN_MAX_PHRASE_MS));
         self.tun.final_beam = opts.final_beam_size.max(1);
         self.gain.set_max_gain_db(opts.max_gain_db);
     }
@@ -340,7 +347,8 @@ impl Streamer {
     /// Lohnt ein Zwischen-Durchlauf jetzt? Wahr, sobald seit dem letzten `tick` mindestens `step_ms` Audio
     /// angekommen ist. Ob es Sprache ist, entscheidet erst `tick` per VAD (das kostet bei Stille nur wenige ms).
     pub fn due(&self) -> bool {
-        self.since_tick >= self.next_due.max(1) && !self.phrase.is_empty()
+        // The phrase must get a chance to commit before the session checks for overrun.
+        self.phrase.len() >= self.max_phrase || (self.since_tick >= self.next_due.max(1) && !self.phrase.is_empty())
     }
 
     /// Ein Schritt: VAD, ggf. Festschreiben, ggf. Zwischen-Durchlauf. `Some` nur, wenn sich die Anzeige ändert.
@@ -380,7 +388,7 @@ impl Streamer {
             }
             // Pause hat begonnen: nächsten Tick genau dann, wenn der Vorab-Durchlauf fällig wird
             if let Some(v) = self.tun.speculative_ms.filter(|_| silence > 0 && !spec_due) {
-                self.next_due = (ms(v) - silence).clamp(ms(40), self.step);
+                self.next_due = (ms(v) - silence).clamp(ms(40).min(self.step), self.step);
             }
         }
         Ok(self.changed(before))
@@ -1063,5 +1071,22 @@ mod tests {
         assert_eq!(acc, "Der Daemon,");
         append_words(&mut acc, &[seg("schickt"), seg(" nein"), seg(" nein")]);
         assert_eq!(acc, "Der Daemon, schickt nein nein", "repeated words must survive");
+    }
+
+    #[test]
+    fn regression_short_step_after_speech() {
+        let mut s = Streamer::new(&SessionOptions { step_ms: 20, ..SessionOptions::default() });
+        s.push(&blocks(1, 1));
+        s.ranges.push(0..ms(450));
+        s.vad_upto = ms(500);
+        s.tick(&mut Windowed { lens: vec![], window: None }).unwrap();
+        assert_eq!(s.next_due, ms(20));
+    }
+
+    #[test]
+    fn regression_long_step_cannot_starve_phrase_cut() {
+        let mut s = Streamer::new(&SessionOptions { step_ms: 5000, max_phrase_ms: 2000, ..SessionOptions::default() });
+        s.push(&blocks(1, 4));
+        assert!(s.due());
     }
 }

@@ -17,7 +17,6 @@ depends=(
   'cairo'
   'glib2'
   'glibc'
-  'graphene'
   'gtk4'
   'gtk4-layer-shell'
   'hicolor-icon-theme'
@@ -37,20 +36,27 @@ makedepends=(
   'cmake'
 )
 optdepends=(
-  'noctalia: colors from the desktop palette and clipboard history in the command palette'
-  'rofi-emoji: emoji picker in the command palette'
-  'playerctl: media controls in the command palette'
-  'docker: container probes in the Linux diagnosis'
-  'tailscale: Tailscale probe in the Linux diagnosis'
-  'lm_sensors: temperature probe in the Linux diagnosis'
+  'dictate-text: AI rewriting of dictated text'
+  'dictate-actions: text actions on the selection'
+  'dictate-palette: command palette'
+  'dictate-diagnose: Linux diagnosis'
+  'noctalia: colors from the desktop palette'
 )
-provides=('dictate')
+provides=("dictate=$pkgver")
 conflicts=('dictate')
 install=dictate-cpu.install
 options=('!lto')
 source=("dictate-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 # Updated by updpkgsums when tagging the release
 sha256sums=('7e4ccf8b6517100e7efdbf383dfc21e4c8b18e1231d72fcb3dae4bfdeaf5256d')
+
+# The programs of the packages dictate-text, dictate-actions, dictate-palette and dictate-diagnose, which the recipe dictate-tools builds.
+# cargo only warns about a name that the source does not have.
+_not_here=()
+for _tool in text actions palette diagnose; do
+  _not_here+=(--exclude "dictate-$_tool" --exclude "dictate-$_tool-settings" --exclude "dictate-$_tool-panel")
+done
+unset _tool
 
 prepare() {
   cd "dictate-$pkgver"
@@ -70,19 +76,25 @@ _build_env() {
   local map="-ffile-prefix-map=$srcdir=/usr/src/debug/$pkgname"
   export CFLAGS="$CFLAGS $map"
   export CXXFLAGS="$CXXFLAGS $map"
+  # The currently pinned release still has the window and the overlay as features of the one crate; since the core split
+  # they are programs of their own and only the engine is a feature.
+  _features=onnx
+  if grep -q '^gui = ' Cargo.toml; then
+    _features=gui,ui,onnx
+  fi
 }
 
 build() {
   cd "dictate-$pkgver"
   _build_env
-  cargo build --frozen --release --no-default-features --features gui,ui,onnx
+  cargo build --frozen --release --workspace "${_not_here[@]}" --no-default-features --features "$_features"
 }
 
 check() {
   cd "dictate-$pkgver"
   _build_env
   # Mock tests only; no test outside --ignored touches the GPU, the audio server or the running session
-  cargo test --frozen --release --no-default-features --features gui,ui,onnx
+  cargo test --frozen --release --workspace "${_not_here[@]}" --no-default-features --features "$_features"
 }
 
 package() {
@@ -90,15 +102,23 @@ package() {
 
   install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate target/release/dictate-ui target/release/dictate-settings
   # The currently pinned release predates the new recording binding client.
-  if [[ -f src/bin/dictate-hotkey.rs ]]; then
+  if [[ -f src/bin/dictate-hotkey.rs || -d crates/dictate-hotkey ]]; then
     install -Dm755 target/release/dictate-hotkey "$pkgdir/usr/bin/dictate-hotkey"
+  fi
+  # The download of the fp32 encoder left the daemon in block 11c; the program starts no other way than by its unit or by hand.
+  if [[ -f crates/dictate-model-download/src/main.rs ]]; then
+    install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-model-download
   fi
 
   # The unit files in the repository start the binaries from ~/.cargo/bin (cargo install)
-  local unit
-  for unit in dictate.service dictate-ui.service; do
+  local unit units=(dictate.service dictate-ui.service)
+  # Pulled in by dictate.service, nothing to enable.
+  if [[ -f systemd/dictate-model-download.service ]]; then
+    units+=(dictate-model-download.service)
+  fi
+  for unit in "${units[@]}"; do
     sed 's|%h/\.cargo/bin/|/usr/bin/|' "systemd/$unit" | install -Dm644 /dev/stdin "$pkgdir/usr/lib/systemd/user/$unit"
-    if ! grep -q '^ExecStart=/usr/bin/' "$pkgdir/usr/lib/systemd/user/$unit"; then
+    if [[ $unit == *.service ]] && ! grep -q '^ExecStart=/usr/bin/' "$pkgdir/usr/lib/systemd/user/$unit"; then
       echo "ExecStart in $unit does not point to /usr/bin" >&2
       return 1
     fi

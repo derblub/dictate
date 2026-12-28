@@ -462,13 +462,13 @@ pub fn file_name(p: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_dir::TestDir;
 
     /// Entscheidung 22: ein hängendes `fc-match` hält das Fenster nicht auf; es wird beendet, die anderen Aufrufe gelten
     #[test]
     fn a_hanging_fc_match_is_stopped_at_the_deadline() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("dictate-fc-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-fc-{}", std::process::id())));
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("fc-match");
         // antwortet für "fast", hängt für alles andere (exec: der Prozess selbst schläft, nichts bleibt übrig)
@@ -484,7 +484,6 @@ mod tests {
         // ein fehlendes Programm ist ein Fehler je Muster, kein Absturz
         let r = resolve_with(&dir.join("missing"), &["x"], std::time::Duration::from_millis(300));
         assert!(r[0].is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
     use super::*;
 
@@ -572,9 +571,8 @@ mod tests {
         assert!(egui::FontDefinitions::default().font_data.is_empty());
     }
 
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("dictate-fallback-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+    fn temp_dir(tag: &str) -> TestDir {
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-fallback-{tag}-{}", std::process::id())));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -590,14 +588,13 @@ mod tests {
         std::fs::write(a.join("TTF/Roboto-Regular.ttf"), epaint_default_font()).unwrap();
         std::fs::write(a.join("TTF/Other.ttf"), b"x").unwrap();
         std::fs::write(b.join("truetype/dejavu/DejaVuSans.ttf"), epaint_default_font()).unwrap();
-        let dirs = [a.join("missing"), a.clone(), b.clone()];
+        let dirs = [a.join("missing"), a.to_path_buf(), b.to_path_buf()];
         let face = fallback_face(&dirs).expect("found");
         assert_eq!(face.path, b.join("truetype/dejavu/DejaVuSans.ttf"));
         assert!(load(&face, 400.0).is_ok());
-        assert_eq!(fallback_face(std::slice::from_ref(&a)).unwrap().path, a.join("TTF/Roboto-Regular.ttf"));
+        assert_eq!(fallback_face(std::slice::from_ref(&a.to_path_buf())).unwrap().path, a.join("TTF/Roboto-Regular.ttf"));
         assert!(fallback_face(&[a.join("missing")]).is_none());
         let _ = std::fs::remove_dir_all(&a);
-        let _ = std::fs::remove_dir_all(&b);
     }
 
     /// Tiefer als [`FALLBACK_MAX_DEPTH`] wird nicht gesucht
@@ -607,9 +604,8 @@ mod tests {
         let deep = a.join("1/2/3/4/5");
         std::fs::create_dir_all(&deep).unwrap();
         std::fs::write(deep.join("DejaVuSans.ttf"), epaint_default_font()).unwrap();
-        assert!(fallback_face(std::slice::from_ref(&a)).is_none());
+        assert!(fallback_face(std::slice::from_ref(&a.to_path_buf())).is_none());
         std::fs::write(a.join("1/2/3/4/DejaVuSans.ttf"), epaint_default_font()).unwrap();
-        assert_eq!(fallback_face(std::slice::from_ref(&a)).unwrap().path, a.join("1/2/3/4/DejaVuSans.ttf"));
-        let _ = std::fs::remove_dir_all(&a);
+        assert_eq!(fallback_face(std::slice::from_ref(&a.to_path_buf())).unwrap().path, a.join("1/2/3/4/DejaVuSans.ttf"));
     }
 }

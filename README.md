@@ -55,7 +55,7 @@ CUDA (package `dictate`); on any other x86_64 machine it runs Parakeet on the CP
 [Models and engines](#models-and-engines)). Other compositors are not supported yet, and there is no GPU backend for AMD
 or Intel cards.
 
-Features marked *since the next release* are on the `main` branch but not in the latest release (v0.3.2); the
+Features marked *since the next release* are on the `main` branch but not in the latest release (v0.4.0); the
 [CHANGELOG](CHANGELOG.md) lists what each version has.
 
 ## Features
@@ -67,7 +67,7 @@ Features marked *since the next release* are on the `main` branch but not in the
 - **Two speech engines.** Whisper (whisper.cpp, `large-v3-turbo`, quantized) on an NVIDIA GPU, and NVIDIA Parakeet TDT
   0.6B v3 on the CPU for machines without one. Silero VAD keeps the recognizer from inventing text in pauses; quiet
   microphones are boosted before detection. [Models and engines](#models-and-engines) covers the catalog, the choice of
-  a model per profile and the automatic switch to Parakeet when CUDA is missing (both since the next release).
+  a model per profile and the automatic switch to Parakeet when CUDA is missing.
 - **Lands in the field.** Text goes through the field's input method where possible, otherwise it is pasted (your
   clipboard is restored afterwards) or typed through a virtual keyboard. Terminals are never pasted into, and
   clipboard contents marked as secret by a password manager are never read.
@@ -96,7 +96,7 @@ Features marked *since the next release* are on the `main` branch but not in the
 - **[Offline transcription of audio files](#transcribing-audio-files)** with `dictate transcribe`: WAV, FLAC, MP3, Ogg
   Vorbis, M4A/AAC and WebM, no ffmpeg needed.
 - **[Model benchmarking](#benchmarking-models)** with `dictate bench`: measure latency, live preview timing, CER/WER
-  and peak RAM/VRAM on your own recordings (since the next release).
+  and peak RAM/VRAM on your own recordings.
 - **Settings window** (`dictate-settings`) for everything, including model downloads.
 
 <p align="center">
@@ -135,8 +135,8 @@ if its program is installed.
 
 ## Installation
 
-dictate is built from source, either through the AUR package or with cargo. Both AUR packages are published at the
-version of the latest release, v0.3.2.
+dictate is built from source, either through the AUR or with cargo. The two AUR packages of dictation are published at the
+version of the latest release, v0.4.0. The packages of the tools come with the first release after it.
 
 ### Arch Linux (AUR)
 
@@ -155,6 +155,24 @@ paru -S dictate-cpu
 systemctl --user enable --now dictate.service dictate-ui.service
 ```
 
+Either package is all that dictation needs. Up to 0.4.0 it also contains the tools. From the first release after 0.4.0, each tool is a
+package of its own that you install if you use it. They work with both packages, need no CUDA, and are built together from one
+recipe, [`packaging/aur/dictate-tools/`](packaging/aur/dictate-tools/):
+
+| Package | What it adds |
+|---|---|
+| `dictate-text` | [AI post-processing](#ai-post-processing) of dictated text |
+| `dictate-actions` | [Text actions on the selection](#text-actions-on-the-selection), and free questions in the palette |
+| `dictate-palette` | [Command palette](#command-palette) |
+| `dictate-diagnose` | [Linux diagnosis](#linux-diagnosis) |
+
+```bash
+paru -S dictate-text                                     # for example
+systemctl --user enable --now dictate-text.socket        # each tool starts on first use through its socket
+```
+
+A shortcut whose package is not installed does nothing (`Mod+I`, `Mod+Alt+Space`, `Mod+Shift+I`).
+
 Then add `include "/usr/share/dictate/dictate-binds.kdl"` to `~/.config/niri/config.kdl`. The package updates this file
 together with the binaries, so shortcuts, window rules and `dictate-ui` always match; do not include a copied
 `dictate-binds.kdl` as well. Your user must be in the group `input` (see [Requirements](#requirements)); log in again
@@ -163,7 +181,7 @@ after adding it.
 The Noctalia template is at `/usr/share/dictate/dictate.json.tmpl` (see [Colors](#colors)). After an update, restart
 the services: `systemctl --user restart dictate.service dictate-ui.service`.
 
-Both packages build with Arch's current Rust and ship no NVIDIA or ONNX binaries. For `dictate`, `whisper.cpp` is
+All packages build with Arch's current Rust and ship no NVIDIA or ONNX binaries. For `dictate`, `whisper.cpp` is
 compiled for the GPU architectures it picks by default (Turing, RTX 20xx, and newer; cards without prebuilt code
 compile it once on the first start), so the build needs no GPU. To build only for your card, which is faster, set
 the architecture before building, for example `CMAKE_CUDA_ARCHITECTURES=86` for an RTX 30xx. To go on, see
@@ -172,22 +190,36 @@ the architecture before building, for example `CMAKE_CUDA_ARCHITECTURES=86` for 
 ### From source
 
 ```bash
-scripts/install.sh        # installs dictate, dictate-ui, dictate-hotkey, dictate-settings and dictate-text to ~/.cargo/bin
+scripts/install.sh        # installs dictate, dictate-ui, dictate-hotkey, dictate-settings, dictate-text, dictate-text-settings, dictate-actions, dictate-actions-settings, dictate-actions-panel, dictate-palette, dictate-palette-settings, dictate-palette-panel, dictate-diagnose, dictate-diagnose-settings, dictate-diagnose-panel and dictate-model-download to ~/.cargo/bin
 
+mkdir -p ~/.config/systemd/user
 cp systemd/dictate.service systemd/dictate-ui.service ~/.config/systemd/user/
 systemctl --user enable --now dictate.service dictate-ui.service
+# only with Parakeet (--onnx or --cpu), dictate.service starts it by itself (see Models and engines):
+cp systemd/dictate-model-download.service ~/.config/systemd/user/
 # only for AI post-processing (see there):
 cp systemd/dictate-text.socket systemd/dictate-text.service ~/.config/systemd/user/
 systemctl --user enable --now dictate-text.socket
+# only for text actions and the palette's ?question (see there):
+cp systemd/dictate-actions.socket systemd/dictate-actions.service ~/.config/systemd/user/
+systemctl --user enable --now dictate-actions.socket
+# for the command palette (see there):
+cp systemd/dictate-palette.socket systemd/dictate-palette.service ~/.config/systemd/user/
+systemctl --user enable --now dictate-palette.socket
+# only for the Linux diagnosis (see there):
+cp systemd/dictate-diagnose.socket systemd/dictate-diagnose.service ~/.config/systemd/user/
+systemctl --user enable --now dictate-diagnose.socket
 
 cp niri/dictate-binds.kdl ~/.config/niri/
 # then add to ~/.config/niri/config.kdl:  include "dictate-binds.kdl"
 ```
 
 This build has Whisper on CUDA only. Use `scripts/install.sh --onnx` to build Parakeet in as well, like the AUR package `dictate`;
-that needs the system library ONNX Runtime (see [Models and engines](#parakeet-on-the-cpu)). The script installs all four
-programs with one feature set. `dictate` and `dictate-settings` must be built with the same features, or the settings
-window and the service disagree about the default model and about Parakeet. The shortcuts start `dictate-hotkey` and
+that needs the system library ONNX Runtime (see [Models and engines](#parakeet-on-the-cpu)). The script installs all
+programs with one feature set. `dictate`, `dictate-settings` and `dictate-model-download` must be built with the same features,
+or the settings window and the service disagree about the default model and about Parakeet. Keep `dictate-settings` and
+`dictate` in the same directory. The window uses that copy of `dictate` for offline editing and migration even when the
+service is stopped. The shortcuts start `dictate-hotkey` and
 `dictate-ui` by name, so `~/.cargo/bin` must be in the `PATH` of your niri session.
 
 The first CUDA build takes several minutes. It compiles whisper.cpp for the GPU in the machine that builds it (CMake
@@ -197,10 +229,10 @@ a different `nvcc`. Cargo does not notice a later change to these variables: run
 before building again.
 
 Without an NVIDIA GPU or the CUDA toolkit, build the variant that the package `dictate-cpu` ships: `scripts/install.sh
---cpu` (it passes `--no-default-features --features onnx` to `dictate` and `dictate-settings`; the Cargo feature `cuda` is
+--cpu` (it passes `--no-default-features --features onnx` to `dictate`, `dictate-settings` and `dictate-model-download`; the Cargo feature `cuda` is
 on by default). It defaults to
-Parakeet on the CPU. Without `onnx` as well (`--no-default-features` on the `cargo install` commands of the script for `.` and
-`crates/dictate-settings`, by hand), only Whisper is available, and
+Parakeet on the CPU. Without `onnx` as well (`--no-default-features` on the `cargo install` commands of the script for `.`,
+`crates/dictate-settings` and `crates/dictate-model-download`, by hand), only Whisper is available, and
 it runs on the CPU, which is slow with the large model.
 
 `dictate-binds.kdl` and `dictate-ui` belong together: install a new version of one only together with the matching
@@ -215,9 +247,11 @@ manager) and connects to the daemon through its socket.
 Both units are sandboxed with systemd's hardening options as far as dictate works under them. The overlay
 (`dictate-ui.service`) sees the system and the home directory read-only, has no network and may write only its own
 state, cache and runtime directory; windows it opens for you (the settings window, programs from the command palette)
-are started by niri, outside that sandbox. The daemon (`dictate.service`) gets the options that need no namespace
-(system call filter, no new privileges, no writable and executable memory); the file system options are left out there
-because the programs of the Linux diagnosis run as its children and would report the sandbox instead of the system.
+are started by niri, outside that sandbox. The daemon (`dictate.service`) has the same options and no network either: it may write only
+its state, cache, runtime and configuration directory and the folder of the models, and system services and input devices that it does not use are closed for it. `dictate-diagnose.service` gets only the options that need
+no namespace (system call filter, no new privileges, no writable and executable memory): the programs of the Linux diagnosis run as
+its children and would report the sandbox instead of the system. A PulseAudio server on another machine, or a `config.toml` that is a link into
+another folder, needs a drop-in for `dictate.service`.
 [docs/systemd-hardening.md](docs/systemd-hardening.md) lists every option, what was measured and how to loosen a unit
 with a drop-in if your setup needs it.
 
@@ -246,6 +280,8 @@ GTK applications; it ships no fonts of its own.
 5. If it went wrong: `Mod+Ctrl+E` cancels a dictation that is running and writes nothing, saying "undo that" as a
    dictation of its own deletes the previous one, and `Mod+Alt+E` pastes the last dictation again, for example after the
    focus was in the wrong window. For hands-free dictation press `Mod+Shift+E` once to start and again to stop.
+   A second press also withdraws a start that is waiting for the previous dictation to finish. If the service is
+   reconnecting, wait for the connection and press the shortcut again.
 
 Everything dictate does is listed under [Usage](#usage). If nothing happens, see [Troubleshooting](#troubleshooting).
 
@@ -271,11 +307,22 @@ the [command line](#command-line).
 
 `typing.output` (default `paste`) decides how text reaches the field: first through the field's input method
 (`zwp_input_method_v2`, held only for the duration of one output), otherwise outside terminals through the clipboard
-(save, offer, Ctrl+V, restore; if the clipboard carries `x-kde-passwordManagerHint: secret`, the text is typed
-instead), otherwise through dictate's own virtual keyboard. Terminals (`actions.terminal_classes`) are never pasted
-into, because pasted multi-line text could run commands; line breaks go there as Return, elsewhere as Shift+Return
-(chat fields where Enter sends). `type` always types; `typing.keyboard_only_app_ids` lists programs that never get the
-input method.
+(save, offer, Ctrl+V, restore; if the clipboard carries `x-kde-passwordManagerHint: secret`, the text is typed instead),
+otherwise through dictate's own virtual keyboard. Terminals (`actions.terminal_classes`, or `typing.terminal_classes` in `dictate.toml`) are never pasted into, because
+pasted multi-line text could run commands. A text with line breaks takes one way as a whole, so that no break can land
+behind the line that follows it: the input method gets it in one piece and no Enter key is sent (only line breaks
+without any text go as Shift+Return); where it is typed, line breaks go as Return in terminals and as Shift+Return
+elsewhere (chat fields where Enter sends). The exception is Firefox and browsers built on it, where some editors on web
+pages lose the line breaks of the input method: there a text with line breaks is pasted. Text that follows backspaces or
+typed text in the same window within five seconds is typed, so that it cannot overtake them. `type` always types what
+does not go through the input method; `typing.keyboard_only_app_ids` lists programs that never get the input method. If
+niri does not answer, the target is unknown and a text is typed unless the field has an input method; if niri falls
+silent during an output, the output stops at the next check of the focus and says so.
+
+After a paste the clipboard gets its old content back once the text has been fetched: right away, or five seconds after the
+`Ctrl+V` if another program (a clipboard history) reads along. If the window does not fetch the text within five seconds
+(it hangs, or no text field has the focus), a notice says so and the text stays in the clipboard until it is pasted; the old
+content comes back then. Until that happens, further texts are typed, for 30 seconds at most.
 
 **Paste the last dictation again** (`Mod+Alt+E`, or `dictate-ui paste-last`): types or pastes the last finished dictation
 once more through the same path, for example after the focus was in the wrong window. The text is kept only in the memory
@@ -312,10 +359,10 @@ before a sentence mark:
 | "Doppelpunkt", "Sternchen" or "Unterstrich" right before "innen" ("Lehrer Doppelpunkt innen") | `Lehrer:innen`, `Lehrer*innen`, `Kolleg_innen`: a gender form is written only when you say it, and only the plural with "innen" (the singular "in" stays an ordinary colon) |
 | "delete last word" ("letztes Wort löschen") | removes the last word of this dictation |
 | "scratch that" or "delete everything" ("alles löschen") | discards this dictation so far |
-| "undo that" or "undo" ("rückgängig") | said on its own: deletes the previous dictation with Backspace, only in the same application and within 30 s (in another application or later it is typed as the word; without a previous dictation dictate reports "Nothing to undo") |
+| "undo that" or "undo" ("rückgängig") | said on its own: deletes the previous dictation with Backspace, only after the overlay has confirmed output, in the same application and within 30 s (in another application or later it is typed as the word; without a previous dictation dictate reports "Nothing to undo") |
 | "literally" ("wörtlich") | types the next word as spoken, such as "literally comma" or "wörtlich Komma" |
 
-A recognizer comma is a pause and is dropped right before an opening bracket or quote, right before a closing bracket or quote, right after a closing bracket, and right before a spoken dash; a comma you say ("Komma") stays. After a closing quote the recognizer comma stays when an accompanying clause follows (`„Ja“, sagte er.`) and goes before "und" or "oder". `ß` and `ss` match each other in every phrase ("Klammer schließen", "Klammer schliessen"), so the Swiss spelling works everywhere. "Rufzeichen" and "Ausrufzeichen" (Austrian and Swiss for the exclamation mark) work too. The regional forms (Swiss quotes `«` `»`, Austrian "Beistrich" for the comma) are in the command table already but wait for the region setting, which the service does not fill yet.
+A recognizer comma is a pause and is dropped right before an opening bracket or quote, right before a closing bracket or quote, right after a closing bracket, and right before a spoken dash; a comma you say ("Komma") stays, except right before a bracket or a dash, where German writes none. After a closing quote the recognizer comma stays when an accompanying clause follows (`„Ja“, sagte er.`) and goes before "und" or "oder"; inside direct speech the comma before the second opening quote stays too (`„Komm“, rief sie, „schnell“.`). `ß` and `ss` match each other in every phrase ("Klammer schließen", "Klammer schliessen"), so the Swiss spelling works everywhere. "Rufzeichen" and "Ausrufzeichen" (Austrian and Swiss for the exclamation mark) work too. The regional forms (Swiss quotes `«` `»`, Austrian "Beistrich" for the comma) follow the region setting below. The forms in which the recognizers write commands are read too: a command glued to the next word or to "innen" ("neue Zeilewelt", "DoppelpunktInnen"), joined by a hyphen ("Ja-Anführungszeichen zu"), with a comma after its first word ("Klammer, auf" when its "Klammer zu" follows in the same sentence) and, in Austria, "bei Strich" for "Beistrich"; spoken digits separated by the recognizer's commas are one number.
 
 Single English words in this table work only in English dictation. Settings › Voice commands shows one phrase per command and names the other forms below the table. After the commands, the text passes the vocabulary, the profile and
 the optional AI mode, in that order.
@@ -328,15 +375,28 @@ before a month `am 2. Mai`, and spoken phone numbers one digit string, with a sp
 `language = "auto"` only spoken German numbers change, so English text keeps `1200 Euro` and `50%`.
 "Punkt" and "Komma" between two numbers join them (`2.1`, `7,2`), also with voice commands off.
 
+**Region** (`region`, Settings › General › Region): `DE`, `AT` or `CH`, and `auto` (the default), which follows the formats of the system locale: the first of `LC_ALL`, `LC_MONETARY` and `LANG` that is set (`de_AT` is Austria, `de_CH` is Switzerland, `de_DE` is Germany). So a system with English messages and Swiss formats is Swiss. Without a German locale the time zone decides: `Europe/Vienna` is Austria, `Europe/Zurich` and `Europe/Vaduz` are Switzerland, every other zone Germany (a system with English formats in Vienna writes Austrian forms; set `region = "DE"` to keep the German ones). The region decides the voice commands, quotes, numbers and the spelling of the text: Austria adds "Beistrich" for the comma. Switzerland writes `ss` instead of `ß` in the whole text, in every dictation language ("Grüße" becomes `Grüsse`); German dictation also gets the quotes `«` `»`, amounts as `CHF 1'200.50` and `EUR 24.90`, times as `8.15 Uhr`, and numbers the recognizer wrote in thousands groups with the apostrophe (`25.000` becomes `25'000`; decimals, dates, times, versions, IP addresses and phone numbers stay as written). Your own vocabulary replacements come after this spelling and win over it, also when the key is written with `ß`. Words of Austria and Switzerland ("Jänner", "Marille", "Velo", "parkieren") are never changed to German German. In the file the value may be written in any case (`ch`).
+
+**Built-in spellings** (German dictation, in every region): "Sankt" before a municipality whose official name starts with "St." becomes `St.` ("Sankt Gallen" → `St. Gallen`, "Sankt Paul im Lavanttal" → `St. Paul im Lavanttal`). The names come from the Wikidata labels of the municipalities of Austria, Switzerland and Germany, checked against the official municipality registers of the three countries (Statistik Austria, the Swiss Federal Statistical Office, Destatis); places a register writes out ("Sankt Augustin", "Sankt Johann im Saggautal") and "Sankt" before a saint of a feast ("Sankt Martin", "Sankt Nikolaus") stay as spoken. A few compounds that the recognizer splits are joined with a hyphen: "E Mail" → `E-Mail`, "Merge Request" → `Merge-Request`, "Pull Request" → `Pull-Request`; "Open Source", loanwords such as "Deployment" and German verb forms such as "gepusht" stay as they are. A vocabulary replacement of your own wins over both lists, whether its key is written as you say it or as the list writes it.
+
 **Vocabulary** (`features.vocabulary`, on by default, Settings › Vocabulary): `vocabulary.terms` are given to Whisper as
 a hint for words it keeps getting wrong, and `vocabulary.replacements` replace whole words after recognition, whatever
 the case. Parakeet takes no hints (`vocabulary.terms` has no effect there), but the replacements apply with every engine.
 
+**German command words as a hint for Whisper** (`command_prompt`, since the next release, off by default, Settings › Recognition › Quality): puts
+a fixed example sentence with the German command words ("Liebe Frau Meier Komma neuer Absatz …") in front of the prompt
+of every German dictation, before `initial_prompt` and the vocabulary terms. In a measurement with one speaker and 18
+dictations it raised the commands and numbers written right from 90 to 96 % of the items, because Whisper then writes
+words such as "Doppelpunkt" and "Ausrufezeichen" as words instead of marks, which the voice commands can read. The price:
+read-aloud text without commands got slightly worse (error rate 0.39 to 0.58 %, the first word wrong in 3 of 54 runs), so
+you choose it. It applies only to German dictation (`language` `de`, also a profile's) and only to Whisper; Parakeet takes
+no prompt and ignores it. A file without the key keeps it off.
+
 **Profiles** (`[[profiles]]`, `features.profiles`, on by default, Settings › Profiles): rules per application. The
 first profile whose `match_class` contains the `app_id` of the focused window (exact, case does not matter) wins. A
 profile can set punctuation (`keep` or `strip`), capitalization of the first letter, the trailing space, the language,
-an AI mode (`ai_mode`, a name from `[ai.modes]`) and, since the next release, its own speech
-[model](#model-per-profile).
+an AI mode (`ai_mode`, a name from `[ai.modes]`) and its own speech [model](#model-per-profile). If no profile matches, the
+one with the name `default` applies, if there is one.
 
 ### Pause media while you dictate
 
@@ -410,7 +470,10 @@ second goes in front of the recording without a gap, and the dictation continues
 **Off by default.** While `features.history` is off, dictate stores nothing and creates no history file. Turn it on in
 Settings › History (or `features.history = true`) to keep what you dictated: one line per dictation (time, program,
 raw speech, final text) in `~/.local/state/dictate/history.jsonl`, in a directory only you can enter (0700) and a file
-only you can read (0600). It never leaves your computer: no network, never sent to the AI. The command palette's voice
+only you can read (0600). Keep the history directory itself as a regular directory. If `history.jsonl` is a symbolic link (some dotfile managers make one), dictate writes no
+new dictation through it: each one ends in an error with the path until you replace the link by a regular file. Reading does follow the
+link, but nothing is deleted through it: "Clear history" and "Delete" refuse with a message, and old entries stay in the file (they are not shown any
+more, and the log says why). Delete the file behind the link and the link yourself. The history never leaves your computer: no network, never sent to the AI. The command palette's voice
 input is never stored.
 
 - **Retention:** `history.retention_days` (default **7**, 0 to 3650, 0 = no time limit) and `history.max_entries`
@@ -430,13 +493,23 @@ overwritten; use full-disk encryption if that matters to you.
 
 ### AI post-processing
 
-Optional. The AI call runs in a separate program, `dictate-text`, which starts on first use through its socket unit
-(`systemctl --user enable --now dictate-text.socket`; from source, copy `systemd/dictate-text.socket` and
+Optional. The AI call runs in a separate program, `dictate-text` (since the next release), which starts on first use through its socket unit
+(`systemctl --user enable --now dictate-text.socket`; with the AUR, install the package `dictate-text` first; from source, copy `systemd/dictate-text.socket` and
 `systemd/dictate-text.service` to `~/.config/systemd/user/` first). Only this program reads the API key file and talks
 to the provider; it reads the `[ai]` section of `~/.config/dictate/config.toml`, sees the home directory read-only,
 cannot write anywhere and cannot reach the session bus or the other sockets of the session. Without it, dictation types
 the text without AI and the overlay says that `dictate-text` is not installed, not enabled or not running, and names
 the command that fixes it.
+
+`dictate-text settings` (since the next release) opens the AI settings in a window of their own: provider, key file, model, modes and prompts. The
+button on Settings › AI does the same. That page has the switch for dictation (`features.ai`) and shows which server and model are in use; without
+`dictate-text` and `dictate-text-settings` it says which of the two is missing. The first
+time you save there, it writes them to `~/.config/dictate/ai.toml`, and from then on every program reads them from that
+file instead of the `[ai]` section of `config.toml`, which stays as it is. A model for dictated text only goes to `text.toml`. If you never save there, nothing changes. The
+window follows changes that you make in the files by hand, and asks when both sides changed the same setting. If `ai.toml` is deleted, AI is off until you save in this window again;
+the `[ai]` section of `config.toml` does not come back by itself.
+If dictation cannot read `ai.toml` or its settings are invalid, local dictation still works. Even a profile with an AI mode
+keeps the local text. Correct the file and restart dictation to enable rewriting again.
 
 A daemon started with `dictate daemon --config FILE` does not send text to the `dictate-text` of the session, which
 reads the default file and could use another provider: it types the text without AI and says so. The same holds when
@@ -448,15 +521,18 @@ than its own before it calls a provider. To rewrite with the
 ```bash
 dictate-text serve --config FILE --socket "$XDG_RUNTIME_DIR/my-dictate-text.sock"
 DICTATE_TEXT_SOCKET="$XDG_RUNTIME_DIR/my-dictate-text.sock" dictate daemon --config FILE
-``` Built-in modes: `clean`, `email`, `to_en`, `to_de` and `prompt`. `prompt` turns a dictated request to an AI
+```
+
+Built-in modes: `clean`, `email`, `to_en`, `to_de` and `prompt`. `prompt` turns a dictated request to an AI
 assistant into a structured one (goal, context, requirements, output format, open points; same language as the input,
 nothing invented, never executed; only "goal" is mandatory, the other sections appear only with content from the
-text). Only `email` and `prompt` may produce line breaks. `prompt` aims at two to three times the length of the input;
+text). Only `email` and `prompt` may produce line breaks; the other modes keep the line breaks of the input, add
+none and turn extra ones into spaces. `prompt` aims at two to three times the length of the input;
 an answer longer than twice that counts as executed rather than rewritten, and the raw text is used instead. `prompt`
 gets at least 20 s instead of `ai.timeout_ms`.
 
 - `ai.endpoint` empty means the preset's base URL; a configured endpoint is never replaced. With an API key, only
-  `https://` (or loopback) is accepted, and no credentials in the URL.
+  `https://` (or loopback) is accepted, and no credentials and no `?` or `#` in the URL.
 - `ai.model` empty means the provider's default and follows a change of preset: Anthropic `claude-haiku-5-5`, Ollama
   `qwen2.5:7b-instruct`. OpenAI-compatible presets have none; there a model is required as soon as AI or text actions
   are on. On saving, every model must fit the server (the Anthropic API only `claude-…`, other cloud presets no
@@ -470,8 +546,17 @@ gets at least 20 s instead of `ai.timeout_ms`.
 
 ## Text actions on the selection
 
-Off by default; turn on under Settings › Actions (`features.actions = true`). Select text, then press `Mod+I`. The
-panel (`dictate-panel`, a floating window that takes the focus) shows length and source, the target ("Sends to
+Off by default; turn on in the window of `dictate-actions settings`, which Settings › Tools opens too (`features.actions = true` in `config.toml`). The actions run in a separate program,
+`dictate-actions`, which starts on first use through its socket unit (`systemctl --user enable --now
+dictate-actions.socket`; with the AUR, install the package `dictate-actions` first; from source, copy `systemd/dictate-actions.socket` and `systemd/dictate-actions.service` to
+`~/.config/systemd/user/` first). Like `dictate-text`, only it reads the API key file for them and talks to the
+provider, sees the home directory read-only and cannot write anywhere; without it the panel says that `dictate-actions`
+is not installed, not enabled or not running, and names the command that fixes it. A daemon started with
+`--config FILE` reaches it only through an instance of its own, as for [AI post-processing](#ai-post-processing):
+`dictate-actions serve --config FILE --socket PATH` and `DICTATE_ACTIONS_SOCKET=PATH` for the daemon and overlay. `dictate-actions settings` saves to
+`~/.config/dictate/actions.toml`; as with the AI settings, `config.toml` stays as it is, and nothing changes until you save there. If `actions.toml` is deleted later,
+the text actions stop with a message until you save there again. Select text,
+then press `Mod+I` or run `dictate-actions open`. The separate `dictate-actions-panel` window (`dictate-panel`, a floating window that takes the focus) shows length and source, the target ("Sends to
 <host> when you pick an action" for a cloud server, otherwise "Runs on <host>"), the first lines and the actions in
 two groups: **Answer in this panel** (`e` Explain, `a` Analyze error, `c` Explain code) and **Replace the selection**
 (`t` Translate DE ↔ EN, `r` Rephrase, `p` Refine prompt, plus the AI modes on `1` to `9` with `include_ai_modes`).
@@ -493,7 +578,7 @@ Markdown (paragraphs, lists, code, code blocks with their own "Copy"; links are 
 - The overlay confirms ("Copied 342 characters") and shows the progress of a replace; `Mod+Ctrl+E` stops it.
 - Errors offer "Try again" (`Enter`) and Back; "Nothing selected" is a neutral hint.
 
-`Esc`, the ✕, a focus change or a second `Mod+I` close the panel and clear the selection in the daemon; while an action
+`Esc`, the ✕, a focus change or a second `Mod+I` close the panel and clear the selection in `dictate-actions`; while an action
 runs, `Esc` stops it. If the selection contains a secret and the server is in the cloud, the panel shows what was
 found instead of the actions.
 
@@ -507,7 +592,21 @@ found instead of the actions.
 
 ## Command palette
 
-One input field for everything, on by default (Settings › Palette, `palette.enabled`). `Mod+Alt+Space` opens the panel
+The palette runs in a separate program, `dictate-palette`, which starts on first use through its socket unit
+(`systemctl --user enable --now dictate-palette.socket`; with the AUR, install the package `dictate-palette` first; from source, copy `systemd/dictate-palette.socket` and
+`systemd/dictate-palette.service` to `~/.config/systemd/user/` first). It sees the home directory read-only, writes only
+its own state folder `~/.local/state/dictate-palette` and starts no program; the window of the palette (`dictate-palette-panel`, started by the overlay) runs what you pick. The key for the AI path is read by this program alone. Without it the palette says that `dictate-palette` is not
+installed, not enabled or not running, and names the command that fixes it. A daemon started with `--config FILE`
+reaches it only through an instance of its own, as for [text actions](#text-actions-on-the-selection):
+`dictate-palette serve --config FILE --socket PATH` and `DICTATE_PALETTE_SOCKET=PATH` for the daemon. The window of the
+palette asks the service directly, not through the daemon, so the same absolute `DICTATE_PALETTE_SOCKET=PATH` must be in
+the environment of the overlay (`dictate-ui run`) as well: the window inherits it from there. Without it the window reaches
+the standard instance and its configuration, which may use another AI provider. The counts for
+frequent picks that an older version kept in `~/.local/state/dictate/frecency.json` move to the new folder once, when
+the daemon starts: the file is only read when it has the shape of the counts, and the old copy is emptied afterwards.
+If the new folder has counts already, they win and nothing is merged.
+
+One input field for everything, on by default (`palette.enabled`; its settings open with `dictate-palette settings` or under Settings › Tools). `Mod+Alt+Space` opens the panel
 (the same floating window as text actions and diagnosis); the window that had the focus before is remembered. Type or
 speak, and the list shows what matches right away: focus windows (niri follows to their workspace), switch workspaces
 (also to the previous one), move windows to a workspace, toggle floating, fullscreen and maximized, column as tabs or
@@ -543,7 +642,7 @@ shot, then the panel closes.
 
 | In the panel | Effect |
 |---|---|
-| `↑`/`↓`, `Tab`/`Shift+Tab` | move the selection (`↑` in the first row recalls earlier inputs, 50, kept in memory only) |
+| `↑`/`↓`, `Tab`/`Shift+Tab` | move the selection (`↑` in the first row recalls earlier inputs, 50, kept in memory only: the overlay holds them between openings and gives them to the next window) |
 | `Enter` / `Ctrl+Enter` | run or ask the AI / always ask the AI |
 | hold `Mod+E` | speak; the text replaces the input line, `Enter` runs it (never automatically). `Mod+Shift+E` hands-free, `Mod+Ctrl+E` cancel |
 | `Esc`, ✕ | cancel a confirmation, recording or AI request, otherwise close |
@@ -560,18 +659,28 @@ Privacy:
 - The clipboard is read only for "Explain clipboard", with the same limits, filter and preview as the selection; if it
   carries a password manager's hint, only the hint is read.
 - Input (typed or spoken), context, candidates, targets, answers and search terms never appear in a log.
-- Frequency is stored in `~/.local/state/dictate/frecency.json` (0600): only the identifier of the target (program,
+- Frequency is stored in `~/.local/state/dictate-palette/frecency.json` (0600): only the identifier of the target (program,
   project path, intent) with a counter and time, never input text. It can be turned off and cleared in the settings.
 - While the screen is locked, `Mod+Alt+Space` is refused with a hint in the overlay.
 
 ## Linux diagnosis
 
-Off by default; turn on under Settings › Diagnose (`diagnose.enabled = true`). The diagnosis collects **read-only**
+Off by default; turn on in the window of `dictate-diagnose settings`, which Settings › Tools opens too (`diagnose.enabled = true`). The diagnosis collects **read-only**
 information about the system, shows the report before sending and lets an AI suggest causes and read-only checks. It
 is meant for questions like: what happened at the end of the last boot (freeze, oops, kernel messages, temperature
 log)? Plus failed units, Docker containers, network and heat. `Mod+Shift+I` opens the panel; the command palette knows
 the intent `diagnose` ("why did it crash", "diagnose docker", "diagnose unit cups") and opens the panel with the
 profile preselected.
+
+It runs in a separate program, `dictate-diagnose`, which starts on first use through its socket unit
+(`systemctl --user enable --now dictate-diagnose.socket`; with the AUR, install the package `dictate-diagnose` first; from source, copy `systemd/dictate-diagnose.socket` and
+`systemd/dictate-diagnose.service` to `~/.config/systemd/user/` first). Without it the panel says that `dictate-diagnose` is
+not installed, not enabled or not running, and names the command that fixes it. If one of the two programs is missing next to
+`dictate-ui`, a notice names it. One case stays silent: niri starts `dictate-diagnose` for the key itself and shows no error,
+so if `Mod+Shift+I` does nothing at all, install `dictate-diagnose`. The panel, a program of its own
+(`dictate-diagnose-panel`, started by the overlay), talks to it directly and needs no running daemon. Another configuration
+file than the default one needs an instance of its own: `dictate-diagnose serve --config FILE --socket PATH` and
+`DICTATE_DIAGNOSE_SOCKET=PATH` for `dictate-ui` (and for a daemon started with `--config FILE`).
 
 **A catalog instead of commands.** Neither the model nor you type a command. A *probe* is a fixed entry in the catalog
 (33 probes: boot, units, Docker, network, resources, heat) with an argument template, typed parameters, a size limit
@@ -606,7 +715,7 @@ The flow: **choose → preview → send → checks**.
 | answer: `↑`/`↓`, `Space`, `Enter` | choose evidence or a check; `Enter` on evidence jumps to its lines in the preview, `Space` selects a check, `Enter` runs the selected ones |
 | `p` or "Real values" | replace placeholders in the answer with the real values, `p` again goes back |
 | `⌫` | back (answer ↔ preview) |
-| `Esc`, ✕, `Mod+Shift+I` | close; the daemon discards the session |
+| `Esc`, ✕, `Mod+Shift+I` | close; `dictate-diagnose` discards the session |
 
 - **Preview:** the text of the preview is byte for byte the text that is sent. Redactions and placeholders are
   highlighted; the header names target host and model. If the AI server changes between preview and sending, nothing
@@ -637,9 +746,10 @@ Privacy:
 - **Pseudonyms** (`diagnose.pseudonymize`, on by default): users, host names, IP and MAC addresses, SSIDs, e-mail
   addresses, the machine ID and personal paths under `/home` are replaced per session by placeholders (`user-1`,
   `host-2`, `ip-3` …); equal values get equal placeholders. The mapping lives only in memory.
-- **Nothing stored:** report, probe output and answers live only in the daemon's memory (a session lasts at most 30
-  minutes; closing the panel and locking the screen delete it) and never appear in a log. The only file of the
-  diagnosis is `~/.local/state/dictate/diagnose.json` (0600) with the identifier of the last boot checked for the hint.
+- **Nothing stored:** report, probe output and answers live only in the memory of `dictate-diagnose` (a session lasts at most 30
+  minutes, time in suspend included; closing the panel, locking the screen and stopping `dictate.service` delete it, and the
+  panel and the overlay repeat the deletion until it is confirmed) and never appear in a log. The only file of the
+  diagnosis is `~/.local/state/dictate-diagnose/diagnose.json` (0600) with the identifier of the last boot checked for the hint.
 - **Docker** is accessed only through the local socket, with an empty Docker configuration of its own and only with
   reading commands.
 
@@ -680,7 +790,7 @@ To install a model by hand, put the Whisper file (`ggml-large-v3-turbo-q5_0.bin`
 [ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp)) and the Silero VAD model
 (`ggml-silero-v5.1.2.bin` from [ggml-org/whisper-vad](https://huggingface.co/ggml-org/whisper-vad)) under
 `~/.local/share/dictate/models/`, or the four files of
-[istupakov/parakeet-tdt-0.6b-v3-onnx](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx) (`nemo128.onnx`,
+[istupakov/parakeet-tdt-0.6b-v3-onnx](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/tree/96a516af41686ac16739edcdf3f3292d8cab5789) (`nemo128.onnx`,
 `encoder-model.int8.onnx`, `decoder_joint-model.int8.onnx`, `vocab.txt`, together 671 MB) into one folder, and set
 `model = "~/.local/share/dictate/models/parakeet-tdt-0.6b-v3-onnx"` in `config.toml`.
 
@@ -700,10 +810,39 @@ A build with `onnx` and without `cuda` defaults to the Parakeet int8 catalog fol
 Parakeet in the CUDA build, open **Model**, download `parakeet-tdt-0.6b-v3-int8`, select it under **Installed** with
 **Use** and apply the change.
 
+On Linux, dictate automatically selects the more accurate fp32 encoder with the int8 decoder and joiner when
+`MemTotal` in `/proc/meminfo` is **at least 16 GiB** and no detected cgroup memory limit is lower. At startup,
+dictate checks `memory.max` (v2) or `memory.limit_in_bytes` (v1) for the process and its parent groups under
+the standard mounts. If RAM is unknown or below the threshold, dictate uses int8.
+The catalog keeps the int8 base installed and adds 2.3 GiB for fp32 (about 3.15 GB total).
+
+**Automatic downloads are off by default**, including on existing installations. To add fp32 once, go to
+**Settings › Model › Download** and click **Download fp32** next to the installed Parakeet model. On eligible systems
+a new Parakeet download from the catalog includes both encoders. Restart dictate to use the verified files.
+
+To let dictate fetch missing fp32 files on startup, turn on **Download the larger model automatically** under
+**Settings › Model**. The switch takes effect immediately for future runs. Turning it off leaves installed files and
+any transfer in progress alone. The switch stores just `yes` followed by a newline in
+`$XDG_DATA_HOME/dictate/models/.allow-automatic-parakeet-fp32-download` (by default under
+`~/.local/share/dictate/models/`). A missing or invalid file means off. There is no entry in `config.toml`.
+
+The separate `dictate-model-download.service` starts with `dictate.service`. It checks that switch before doing
+any work, as does running `dictate-model-download` by hand. With systemd older than 256 and a custom
+`XDG_DATA_HOME`, use the button in Settings. Dictation starts with int8 while the download runs.
+**Settings › Model** shows progress. After a network or disk space error before the transfer starts, the service
+tries again in 16 minutes. After an interrupted transfer or a checksum failure, try again after 15 minutes.
+See `journalctl --user -u dictate-model-download` for details.
+
+If the fp32 encoder fails to load or warm up, dictate uses int8 until restart. If the process dies during fp32
+startup, a restart within ten minutes uses int8. Settings also shows when another process is starting fp32 or the
+startup marker is inaccessible. Keep the int8 base in the catalog folder. For a manually managed
+folder, add `encoder-model.onnx` and `encoder-model.onnx.data` from the same export yourself. `dictate-model-download` only
+writes to the catalog folder.
+
 Two more differences from Whisper: a fixed `language` does not steer recognition, because Parakeet detects the language itself (it still selects the voice commands), and a
 one-word recording such as "Ja." may come back as "Yeah."; and Parakeet has no streaming mode, so the live preview
 re-decodes only the last two seconds and keeps the earlier words fixed. The final pass over a phrase always sees all of
-it. On an Intel i7-7700K with four threads a 20 s recording takes 1.3 to 1.5 s and the engine needs about 1.7 GB of RAM; a preview
+it. With int8 on an Intel i7-7700K with four threads a 20 s recording takes 1.3 to 1.5 s and the engine needs about 1.7 GB of RAM; a preview
 pass over the two-second window takes about 0.2 s (measured with ONNX Runtime 1.29, newer versions are faster).
 
 [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) is © NVIDIA and licensed under
@@ -712,7 +851,7 @@ dictate does not ship the model.
 
 ### Model per profile
 
-*Since the next release.* Each profile (`[[profiles]]`, Settings › Profiles › Recognition) can optionally set its own `model`, a Whisper file or a
+Each profile (`[[profiles]]`, Settings › Profiles › Recognition) can optionally set its own `model`, a Whisper file or a
 Parakeet folder. Leave it empty to use the global model; only deviations are written to `config.toml`. Profile models
 are loaded on first use, and audio spoken while one loads is buffered, so no dictation is lost.
 
@@ -729,7 +868,7 @@ working. Settings shows what the chosen engine can do on the **Model**, **Profil
 
 ### Automatic fallback without CUDA
 
-*Since the next release.* `dictate-cpu` starts directly with Parakeet on the CPU and does not look for a GPU. In the CUDA build (`dictate`),
+`dictate-cpu` starts directly with Parakeet on the CPU and does not look for a GPU. In the CUDA build (`dictate`),
 dictate never silently runs Whisper on the CPU, because `large-v3-turbo` is too slow for live dictation there. If
 startup finds no CUDA GPU (for example with `CUDA_VISIBLE_DEVICES=` or a missing driver) or loading Whisper on the GPU
 fails, the daemon and `dictate transcribe` switch to Parakeet on the CPU instead, provided ONNX support is compiled in
@@ -754,29 +893,37 @@ Settings live in `~/.config/dictate/config.toml` and are easiest to change in th
 `Mod+Ctrl+Shift+E`), which writes only values that differ from the defaults. Every key is optional, unknown keys are an
 error; the full list with defaults is in `crates/dictate-config/src/lib.rs`.
 
+In the command palette, search for `settings tools`, `settings text actions`, `settings command palette` or
+`settings diagnosis` to open **Tools**.
+
 The settings window has one page per area:
 
 | Page | What it controls |
 |---|---|
 | General | spoken language, typing (delay, space after each dictation), pausing media, the shortcuts, the config file |
 | Audio | microphone, boost for quiet input, lead-in |
-| Model | which speech model runs, downloads, how long it stays in memory, the active engine (since the next release) |
+| Model | which speech model runs, downloads, how long it stays in memory, the active engine |
 | Recognition | timing of phrases and the longest recording, quality (final pass beam size, initial prompt), blocklist |
 | Overlay | where the live text appears |
 | Voice commands | the spoken commands and their phrases |
 | Vocabulary | terms and replacements |
-| Profiles | rules per application, including the model per profile (since the next release) |
-| AI | server, model, modes and prompts for post-processing |
-| Actions, Palette, Diagnose | text actions, command palette and Linux diagnosis |
+| Profiles | rules per application, including the model per profile |
+| AI | whether dictation uses AI, and the way to the [AI settings](#ai-post-processing) (server, model, modes and prompts) |
+| Tools | the way to the settings of the [text actions](#text-actions-on-the-selection), the [command palette](#command-palette) and the [Linux diagnosis](#linux-diagnosis), each in a window of its own, and the list of terminals |
 | History | the list of dictations, search, retention |
-| About | who made dictate and a support link |
+| About | the version, who made dictate, and a support link if `support_url` is set |
 
 The most important keys:
 
 - **Recognition:** `model` and `vad_model` (a file for Whisper, a folder for Parakeet; the default depends on the
-  build), `language` (`de`), `source` (Pulse source, empty = default), `max_gain_db` (default 30, 0 to 40, 0 = off),
+  build), `language` (`de`), `region` (since the next release; `auto`, or `DE`, `AT`, `CH`, see [Voice commands, vocabulary and profiles](#voice-commands-vocabulary-and-profiles)), `source` (Pulse source, empty = default), `max_gain_db` (default 30, 0 to 40, 0 = off),
   `commit_silence_ms` (700), `idle_unload_s` (600, 0 = never), `max_listen_s` (120, 0 = unlimited), `initial_prompt`
-  (terms as a hint for Whisper), `blocklist` (phrases that are dropped when Whisper invents them).
+  (terms as a hint for Whisper), `command_prompt` (since the next release; `false`: an example sentence with the German command words in front
+  of the prompt, for Whisper and German dictation only, see [Voice commands, vocabulary and profiles](#voice-commands-vocabulary-and-profiles)), `blocklist` (phrases that are dropped when Whisper invents them).
+- **Recognition, fine tuning:** `threads` (4, 1 to 64, CPU threads of the engine), `step_ms` (250, 20 to 5000, the shortest time between two
+  passes of the live text), `max_phrase_ms` (15000, 2000 to 60000, the longest phrase before it is committed without a pause) and
+  `final_beam_size` (1, 1 to 8, beam size of the final pass, Whisper only).
+- **About page:** `support_url` (empty, or an `http://` or `https://` address that the page About shows as a link).
 - **Output:** `[typing]` with `output` (`paste`, see [Output](#output)), `delay_ms` (12, the pause after each typed
   keystroke), `trailing_space` (`true`) and `keyboard_only_app_ids`.
 - **Switches:** `[features]` with `voice_commands` (`true`), `format_numbers` (`true`), `vocabulary` (`true`), `profiles` (`true`), `ai` (`false`),
@@ -784,11 +931,12 @@ The most important keys:
   [Pause media while you dictate](#pause-media-while-you-dictate)) and `preroll` (`false`, see
   [Lead-in](#lead-in-keep-the-microphone-open)).
 - **Per application:** `[[profiles]]` with `name`, `match_class`, `punctuation`, `capitalize_first`, `trailing_space`,
-  `language`, `ai_mode` and, since the next release, `model`; see
+  `language`, `ai_mode` and `model`; see
   [Voice commands, vocabulary and profiles](#voice-commands-vocabulary-and-profiles).
-- **AI post-processing:** `[ai]` with `preset`, `endpoint`, `model`, `api_key_file` (a file with your key, mode 0600;
-  the key never goes into `config.toml`; it must lie outside `$XDG_RUNTIME_DIR` and `/tmp`, for example under
-  `~/.config`, because the sandbox of `dictate-text` cannot read either; a secret manager that places keys under
+- **AI post-processing:** `[ai]` with `preset`, `provider` (`ollama`, `openai` or `anthropic`: the protocol of your own server, used
+  only when `preset` is empty or `custom`), `endpoint`, `model`, `api_key_file` (a file with your key, mode 0600;
+  the key never goes into `config.toml`; it must lie outside `$XDG_RUNTIME_DIR`, `/tmp` and `~/.local/state/dictate`, for example under
+  `~/.config`, because the sandboxes of the AI programs (`dictate-text`, `dictate-actions`, `dictate-palette`) cannot read any of them; a secret manager that places keys under
   `$XDG_RUNTIME_DIR` needs a copy or a path elsewhere), `timeout_ms` (4000), `default_mode`, `formality` and `[ai.mode_models]`; see
   [AI post-processing](#ai-post-processing).
 - **History:** `history.retention_days` (7) and `history.max_entries` (200).
@@ -798,7 +946,8 @@ therefore raises the speech level of each recording to about −20 dBFS before V
 `max_gain_db` (Settings › Audio › "Boost quiet input up to"). Loud audio is never lowered, pure noise never raised;
 the system volume of the microphone stays untouched. Details and measurements in `crates/dictate-core/src/gain.rs`.
 
-Text actions, `[actions]`:
+Text actions, `[actions]` (once you have saved in `dictate-actions settings`: `actions.toml`, with `enabled` for the switch, the model under `[ai]`,
+and without `terminal_classes`, which stays with dictation and is `typing.terminal_classes` in `dictate.toml`):
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -811,7 +960,7 @@ Text actions, `[actions]`:
 | `terminal_classes` | Alacritty, kitty, XTerm, URxvt, st-256color, org.wezfurlong.wezterm, foot, footclient, com.mitchellh.ghostty, org.gnome.Console, org.gnome.Ptyxis, org.gnome.Terminal, org.kde.konsole | `app_id` of terminals: never replace, never paste, line break as Return |
 | `[actions.prompts]` | built-in prompts | own prompt per action (`explain`, `translate`, `rephrase`, `refine_prompt`, `analyze_error`, `explain_code`) |
 
-Command palette, `[palette]`:
+Command palette, `[palette]` (once you have saved in `dictate-palette settings`: `palette.toml`, with the model under `[ai]`):
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -820,14 +969,14 @@ Command palette, `[palette]`:
 | `project_depth` | 2 | search depth below a root, 1 to 4 |
 | `frecency` | `true` | count chosen targets (`frecency.json`, never input text) |
 | `web_search_url` | `https://duckduckgo.com/?q={query}` | search engine for `g word`: https, exactly one `{query}`, not in the host |
-| `model` | empty | model for intents, `ask` and "Explain clipboard"; empty = `ai.model` (or the provider's default, Haiku 5.5 for Claude) |
+| `model` | empty | model for intents; empty = `ai.model` (or the provider's default, Haiku 5.5 for Claude). `ask` and "Explain clipboard" use it too as long as there is no `palette.toml`; with that file they use the model of the text actions |
 | `timeout_ms` | 8000 | deadline for the intent from the model, 1000 to 60000 |
 | `terminal` | empty | terminal for projects and for apps with `Terminal=true`: the program, then its arguments up to the command, such as `["alacritty", "-e"]`, `["kitty"]` or `["wezterm", "start", "--"]`; empty = the first installed of `xdg-terminal-exec`, alacritty, kitty, foot, ghostty, wezterm, konsole, gnome-terminal, xterm |
 | `project_command` | empty | what opening a project runs in the terminal, in the project folder, such as `["claude"]`; empty = your shell (`$SHELL`) |
 | `clipboard_command` | empty | clipboard history: the program, then its arguments, such as `["copyq", "toggle"]`; empty = Noctalia's clipboard panel (`noctalia msg panel-toggle clipboard`); offered only if the program is found |
-| `emoji_command` | empty | emoji picker: the program, then its arguments, such as `["bemoji"]`; empty = rofi with the rofi-emoji plugin (looked for in `ROFI_PLUGIN_PATH` of the dictate service and under rofi's install prefix, such as `/usr/lib/rofi`; if your rofi finds its plugins elsewhere, set the command); offered only if the program is found |
+| `emoji_command` | empty | emoji picker: the program, then its arguments, such as `["bemoji"]`; empty = rofi with the rofi-emoji plugin (looked for in `ROFI_PLUGIN_PATH` of `dictate-palette.service` and under rofi's install prefix, such as `/usr/lib/rofi`; if your rofi finds its plugins elsewhere, set the command); offered only if the program is found |
 
-Linux diagnosis, `[diagnose]`:
+Linux diagnosis, `[diagnose]` (once you have saved in `dictate-diagnose settings`: `diagnose.toml`, with the model under `[ai]`):
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -850,6 +999,25 @@ rows in another format are skipped, the other columns are passed on as they are.
 Overlay, `[overlay]`: `position` (`bottom` or `top`), `bottom_margin` (48), `max_width` (720), `transparency` (`true`:
 background with `opacity`, default 0.8; `false`: opaque).
 
+### One file for each program
+
+*Since the next release.* All settings can stay in `config.toml`; you do not have to do anything. If you prefer a file for each program, split it:
+
+```bash
+dictate config migrate            # shows the new files, writes nothing
+dictate config migrate --apply    # writes them
+dictate config migrate --rollback # takes it back, as long as you have not changed them
+```
+
+You get `dictate.toml` (dictation), `actions.toml`, `palette.toml`, `diagnose.toml` and `ai.toml` (the AI server, shared by the tools) in the same folder. Settings › General
+has a button for the same. `config.toml` is not changed, but no program reads it any more; comments and a copy stay there. An API key
+that stands in the wrong place is never copied: the command names the line, so that you can take it out. If dictation has been running since before the update, restart it
+first (`systemctl --user restart dictate`).
+
+Before you go back to dictate 0.4.0 or older, run `--rollback`: these versions read only `config.toml`, without what you have changed since the split. If you
+delete `dictate.toml` later, dictation does not start with the old values but names the missing file; delete `dictate.toml.lock` as well if you want them.
+Details: [docs/interfaces/configuration.md](docs/interfaces/configuration.md#splitting-the-old-file).
+
 ## Command line
 
 | Command | What it does |
@@ -857,12 +1025,17 @@ background with `opacity`, default 0.8; `false`: opaque).
 | `dictate daemon` | the speech daemon (the user service `dictate.service`); `--config FILE` works with every `dictate` command and reads another configuration file |
 | `dictate transcribe FILE` | transcribes an audio file offline, see [below](#transcribing-audio-files) |
 | `dictate bench MODEL` | benchmarks a model on your own recordings (`--list` shows catalog models), see [below](#benchmarking-models) |
+| `dictate config migrate` | shows how `config.toml` would be split into one file for each program; `--apply` writes the files, `--rollback` takes it back (since the next release), see [One file for each program](#one-file-for-each-program) |
 | `dictate-ui run` | the overlay and the panels (the user service `dictate-ui.service`, Wayland session only) |
 | `dictate-ui hold`, `toggle`, `cancel` | what `Mod+E`, `Mod+Shift+E` and `Mod+Ctrl+E` do; `cancel` also works without a running `dictate-ui` and goes straight to the daemon |
-| `dictate-ui actions`, `diagnose`, `palette` | open or close the text actions panel, the diagnosis and the command palette |
+| `dictate-actions open` (also `dictate-ui actions`), `dictate-diagnose open` (also `dictate-ui diagnose`), `dictate-palette open` (also `dictate-ui palette`) | open or close the text actions panel, the diagnosis and the command palette |
 | `dictate-ui paste-last` | pastes the last dictation again (`Mod+Alt+E`, see [Output](#output)) |
 | `dictate-hotkey hold`, `toggle` | the lightweight client (no GTK) that the recording shortcuts in `dictate-binds.kdl` start |
-| `dictate-settings [--page NAME]` | the settings window, optionally on one page: `general`, `audio`, `model`, `recognition`, `overlay`, `voice`, `vocabulary`, `profiles`, `ai`, `actions`, `palette`, `diagnose`, `history` or `about` |
+| `dictate-text settings` | the AI settings that all tools share, and the model for dictated text only (`--config FILE` for another `config.toml`), see [AI post-processing](#ai-post-processing) |
+| `dictate-actions settings` | the settings of the text actions, and the shared AI settings (`--config FILE` as above), see [Text actions](#text-actions-on-the-selection) |
+| `dictate-palette settings` | the settings of the command palette, and the shared AI settings (`--config FILE` as above), see [Command palette](#command-palette) |
+| `dictate-diagnose settings` | the settings of the diagnosis, and the shared AI settings (`--config FILE` as above), see [Linux diagnosis](#linux-diagnosis) |
+| `dictate-settings [--page NAME]` | the settings window, optionally on one page: `general`, `audio`, `model`, `recognition`, `overlay`, `voice`, `vocabulary`, `profiles`, `ai`, `tools`, `history` or `about` |
 
 Environment variables:
 
@@ -870,15 +1043,24 @@ Environment variables:
 |---|---|
 | `DICTATE_DEBUG` | debug logging of the daemon: timings, character and word counts, engine details; never the dictated text (see [Troubleshooting](#troubleshooting)) |
 | `DICTATE_LOG` | log filter in `tracing` syntax (for example `debug`), replaces the default level |
-| `DICTATE_NO_FALLBACK=1` | no automatic switch to Parakeet when CUDA is missing (since the next release, see [Models and engines](#automatic-fallback-without-cuda)) |
+| `DICTATE_NO_FALLBACK=1` | no automatic switch to Parakeet when CUDA is missing (see [Models and engines](#automatic-fallback-without-cuda)) |
 | `DICTATE_SOCKET` | path of the daemon's control socket instead of `$XDG_RUNTIME_DIR/dictate/control.sock` |
-| `DICTATE_UI_SOCKET` | path of the overlay's control socket (the hotkey commands) instead of `$XDG_RUNTIME_DIR/dictate/ui.sock` |
+| `DICTATE_UI_SOCKET` | path of the overlay's control socket (the hotkey commands and the panel session of the text actions) instead of `$XDG_RUNTIME_DIR/dictate/ui.sock` |
+| `DICTATE_TEXT_SOCKET` | for the daemon: the socket of an own `dictate-text` instead of `$XDG_RUNTIME_DIR/dictate-text.sock` (see [AI post-processing](#ai-post-processing)) |
+| `DICTATE_ACTIONS_SOCKET` | for the daemon and overlay: the socket of an own `dictate-actions` instead of `$XDG_RUNTIME_DIR/dictate-actions.sock` (see [Text actions](#text-actions-on-the-selection)) |
+| `DICTATE_PALETTE_SOCKET` | for the daemon and the overlay (the window of the palette inherits it): the absolute socket path of an own `dictate-palette` instead of `$XDG_RUNTIME_DIR/dictate-palette.sock`; a relative path is refused (see [Command palette](#command-palette)) |
+| `DICTATE_DIAGNOSE_SOCKET` | for the overlay (the window of the diagnosis inherits it) and the daemon: the absolute socket path of an own `dictate-diagnose` instead of `$XDG_RUNTIME_DIR/dictate-diagnose.sock` (see [Linux diagnosis](#linux-diagnosis)) |
+| `DICTATE_PALETTE` | path of the color file instead of `~/.local/state/dictate/palette.json` (see [Colors](#colors)) |
 | `DICTATE_SETTINGS_LOCK` | path of the settings window's lock file (one window at a time) instead of `$XDG_RUNTIME_DIR/dictate/settings.lock` |
 
 The sockets lie only in `$XDG_RUNTIME_DIR` (or where these variables say); without it the daemon, the overlay and the
 settings window do not start, and they never fall back to a shared directory such as `/tmp`. A path named by one of
 these variables must lie in a directory that you own and that nobody else may enter (mode 0700; a missing directory is
-created that way), so `DICTATE_SOCKET=/tmp/x.sock` is refused; a bare file name counts as the working directory. Both
+created that way), so `DICTATE_SOCKET=/tmp/x.sock` is refused; a bare file name counts as the working directory. Only
+that directory is checked, not the ones above it: do not point these variables (or `DICTATE_TEXT_SOCKET`,
+`DICTATE_ACTIONS_SOCKET`, `dictate-text --socket` and `dictate-actions --socket`) below a directory that another user may write, such as `/tmp/theirs/mine/x.sock`, where that
+user could swap your directory between the check and the start (the clients still check the uid of the process behind a
+socket, so this can at most stop dictate from starting). Both
 ends of every connection check that the other process runs as the same user: a client sends nothing to a socket of
 another user, and the daemon and the overlay answer a client of another user only with a refusal.
 
@@ -896,12 +1078,12 @@ network and the text is not logged.
   on stdout and the latency statistics (without it) on stderr, as a dictation would produce them; `--realtime` (with
   `--stream`) paces the input in real time instead of a virtual clock.
 - `--audio-ctx N` (batch mode only) overrides the encoder context in frames (1500 = the full 30 s).
-- `--no-fallback` fails instead of switching to Parakeet when CUDA is unavailable (since the next release, see
+- `--no-fallback` fails instead of switching to Parakeet when CUDA is unavailable (see
   [Automatic fallback](#automatic-fallback-without-cuda)).
 
 ### Benchmarking models
 
-*Since the next release.* `dictate bench` measures how a speech model behaves on your own hardware and recordings so you
+`dictate bench` measures how a speech model behaves on your own hardware and recordings so you
 can compare Whisper and Parakeet models locally. It does not bundle samples or synthesize audio: without `--dir`, it
 exits with code 2 and prints short instructions for preparing a folder — record 3 to 5 of your own sentences as
 `<id>.wav` with the spoken text in `<id>.txt` (optional; without `.txt`, only latency is measured), then run
@@ -936,10 +1118,15 @@ exits with code 2 and prints short instructions for preparing a folder — recor
 
 ## Troubleshooting
 
-Start with the logs: `journalctl --user -u dictate -u dictate-ui`. They never contain dictated text, at any log level.
+Start with the logs: `journalctl --user -u dictate -u dictate-ui` (and `-u dictate-text -u dictate-actions -u dictate-palette -u dictate-diagnose` for AI
+post-processing, text actions, the command palette and the diagnosis). They never contain dictated text, at any log level.
 For more detail set `DICTATE_DEBUG=1` for the daemon (for example with `systemctl --user edit dictate.service`): its log
 then adds timings, character and word counts and engine details, still without the text itself. `DICTATE_LOG` (for
-example `DICTATE_LOG=dictate_ui=debug` for the overlay) sets the level without that switch. Selections, clipboard
+example `DICTATE_LOG=dictate_ui=debug,dictate_gtk_panel=debug` for the overlay; the panel window logs under
+`dictate_gtk_panel`) sets the level without that switch. The separate programs log
+their socket server (refused connections, a stale socket replaced, too many connections) under the target
+`dictate_socket`, so name it next to the program: `DICTATE_LOG=dictate_text=debug,dictate_socket=debug` (or
+`dictate_actions=debug,dictate_socket=debug`). Selections, clipboard
 contents, palette input, diagnosis reports and AI answers never appear in a log either (see
 [Privacy and security](#privacy-and-security)). A panic line names the source location; a message that was built at run
 time is left out of it, because it could quote what you were dictating. `dictate transcribe` prints the recognized text
@@ -966,8 +1153,8 @@ Journals that version 0.4.0 or earlier wrote with `DICTATE_DEBUG` set can still 
   you can add your own.
 - **CUDA is not available (no NVIDIA driver, a missing CUDA runtime, `CUDA_VISIBLE_DEVICES` empty).** The package
   `dictate` is made for the GPU; Whisper `large-v3-turbo` is too slow on the CPU for live dictation. Install
-  `dictate-cpu`, or select the Parakeet model in Settings › Model, which works in the `dictate` package too. Since the
-  next release, `dictate` never runs Whisper on the CPU silently and switches to Parakeet by itself when it is
+  `dictate-cpu`, or select the Parakeet model in Settings › Model, which works in the `dictate` package too.
+  `dictate` never runs Whisper on the CPU silently and switches to Parakeet by itself when it is
   installed (see [Models and engines](#automatic-fallback-without-cuda)).
 - **The text lands in the wrong place, twice or not at all.** See [Output](#output): the text goes through the input
   method, the clipboard (never in terminals) or the virtual keyboard. `Mod+Alt+E` pastes it again where the focus is now.
@@ -977,8 +1164,8 @@ Journals that version 0.4.0 or earlier wrote with `DICTATE_DEBUG` set can still 
   `language` (see [Parakeet on the CPU](#parakeet-on-the-cpu)); Whisper takes it from your configuration.
 - **My music stays paused.** If `dictate-ui` crashes in the middle of a recording, press play. Turn the feature off
   with `features.pause_media = false` (see [Pause media while you dictate](#pause-media-while-you-dictate)).
-- **`config.toml` is rejected after a downgrade** ("unknown field"). A newer version wrote a key the older one does not
-  know, for example `model` under `[[profiles]]`; remove that line.
+- **`config.toml` is rejected after a downgrade** ("unknown setting (line …)"). A newer version wrote a key the older one
+  does not know, for example `model` under `[[profiles]]`; remove that line.
 - **The panels do not follow a new version, or a shortcut does nothing after an update.** Restart both services and
   install `dictate-binds.kdl` together with the matching `dictate-ui` (see [From source](#from-source)).
 - **The colors do not match my desktop.** See [Colors](#colors).
@@ -991,15 +1178,19 @@ package and version you run (`dictate --version`).
 - Speech recognition is local with both engines, Whisper and Parakeet. By default the microphone is open only while dictate is listening. The optional
   [lead-in](#lead-in-keep-the-microphone-open) (`features.preroll`, off by default) keeps it open all the time.
 - dictate itself uses the network only for things you set up: requests to the AI server you configure, the model
-  downloads you start in Settings (from Hugging Face) and the ping targets you list for the diagnosis. There is no
+  downloads you start in Settings (from Hugging Face), the optional automatic download of the fp32 encoder for an installed Parakeet model on a
+  system with at least 16 GiB of memory (also from Hugging Face, `dictate-model-download`) and the ping targets you list for the diagnosis. There is no
   telemetry and no update check.
 - The default AI server is a local Ollama; a cloud provider is used only if you choose one, with your own key.
   Dictation post-processing (`features.ai`), text actions and the diagnosis are off by default; the command palette is
-  on, and asks the configured model only on request.
+  on, and asks the configured model only on request. The settings windows of the tools ask your provider for its list of models only when you
+  open that list, and a provider in the cloud only while one of these uses AI. The button Test there sends its
+  sample text when you press it, and nothing while none of them uses AI.
 - Text actions, palette input and the diagnosis report pass a secrets filter before a cloud request (private keys, API
   keys and tokens of known providers, JWTs, `Authorization` headers, passwords in URLs and assignments, random-looking
-  tokens, possible passwords and passphrases). Text actions, the palette's clipboard explanation and the diagnosis show
-  a preview of exactly what will be sent. Dictated text sent for AI post-processing is not filtered, since you spoke
+  tokens, possible passwords and passphrases). The diagnosis shows exactly the
+  text that will be sent. Text actions and the palette's clipboard explanation show the target, the length and the beginning of the text
+  (up to 6 lines or 400 characters), and send all of it. Dictated text sent for AI post-processing is not filtered, since you spoke
   it yourself.
 - AI answers are never executed. The palette starts programs only as argument lists resolved to an absolute path;
   diagnosis probes come only from a fixed catalog; nothing runs through a shell or with `sudo`. Every prompt for
@@ -1012,10 +1203,11 @@ package and version you run (`dictate --version`).
   turn it on. With the history off, nothing is saved and no file is created; once it is on, entries are deleted after 7
   days (see [History](#history)).
 - Locking the screen closes open panels, aborts a running output and discards selection and diagnosis data held in
-  memory.
+  memory. The overlay tells the programs that hold them. The deletion of a diagnosis is repeated until it is confirmed. A
+  selection that cannot be deleted at that moment (its program does not answer) expires five minutes after its last use.
 - The systemd units are sandboxed (see [Installation](#from-source) and
-  [docs/systemd-hardening.md](docs/systemd-hardening.md)): the overlay cannot write outside its own directories and
-  has no network; both services run with a system call filter and cannot gain privileges.
+  [docs/systemd-hardening.md](docs/systemd-hardening.md)): the overlay and the daemon cannot write outside their own directories
+  and have no network; both services run with a system call filter and cannot gain privileges.
 
 ## Performance
 
@@ -1029,14 +1221,27 @@ leaving about 120 MB of CUDA context and about 0.2 % CPU from the CUDA driver th
   ONNX Runtime) and Silero VAD loaded, opens the microphone only while listening (or all the time with the optional
   lead-in) and streams events over `$XDG_RUNTIME_DIR/dictate/control.sock`. It has no connection to the display.
   Streaming re-decodes the current phrase about every 250 ms (small `audio_ctx`, greedy) and confirms words with
-  LocalAgreement-2; at pauses the phrase is committed, and the final pass starts 150 ms after speech ends. Since the
-  next release it can keep up to two engines loaded for [profiles with their own model](#model-per-profile).
+  LocalAgreement-2; at pauses the phrase is committed, and the final pass starts 150 ms after speech ends. It
+  can keep up to two engines loaded for [profiles with their own model](#model-per-profile).
 - `dictate-ui` (user service, Wayland session only; GTK 4 and gtk4-layer-shell, links neither Whisper nor CUDA) draws
   the overlay as a layer surface without focus that lets clicks through, detects holding the key from the keyboards'
-  key state, writes the text and hosts the panels for text actions, diagnosis and the command palette.
+  key state, writes the text and starts the windows of the text actions, the command palette and the diagnosis, one at a time.
+- `dictate-actions-panel` shows previews and results. The overlay reads the selection and handles Copy and Replace.
+- `dictate-palette-panel` and `dictate-diagnose-panel` are the windows of the command palette and the diagnosis.
 - `dictate-hotkey` is the small client (no GTK) that the recording shortcuts start; `dictate-ui hold`, `toggle` and the
   other subcommands talk to the running `dictate-ui` the same way.
 - `dictate-settings` is the settings window (egui); it also talks to the daemon only through the socket.
+- `dictate-text-settings`, `dictate-actions-settings`, `dictate-palette-settings` and `dictate-diagnose-settings` are the windows
+  that `dictate-text settings`, `dictate-actions settings`, `dictate-palette settings` and `dictate-diagnose settings` open (egui). They never open the key file and reach no provider.
+- `dictate-text` (AI post-processing), `dictate-actions` (text actions and the palette's `?question`) and
+  `dictate-palette` (the command palette) are small programs that start on demand through their socket units. For
+  AI post-processing, text actions and the palette they alone read the API key file and reach the AI provider, in a
+  sandbox that can write only its own state folder (the palette) or nothing (the others); the daemon forwards requests to
+  them over their sockets and never sends text as an argument, environment variable or file.
+- `dictate-diagnose` (the Linux diagnosis) starts on demand in the same way. It runs the read-only probes as its children,
+  so it has the wider unit of the daemon instead of that sandbox (see
+  [docs/systemd-hardening.md](docs/systemd-hardening.md)); it reads the key file and calls the provider only for a report
+  you have confirmed.
 
 ## Development
 
@@ -1092,7 +1297,7 @@ Electronic Frontier Foundation, https://www.eff.org/dice, unmodified), used unde
 International license (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/); source, checksum and license note in
 `assets/wordlists/README.md`.
 
-**Third-party notices:** `THIRD-PARTY-LICENSES.txt` lists everything foreign compiled into the three binaries (all Rust
+**Third-party notices:** `THIRD-PARTY-LICENSES.txt` lists everything foreign compiled into the programs (all Rust
 crates, the Rust standard library, whisper.cpp and ggml, the EFF wordlist) with all license texts and copyright
 notices that redistribution requires; `licenses/` holds the notices of the standard library and upstream license
 files for crates that ship none (origin in `licenses/upstream/SOURCES.md`). The file is generated by

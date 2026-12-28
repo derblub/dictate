@@ -210,7 +210,7 @@ def act_run(conn, req):
     return {"ok": True, "text": act["result"], "output": "answer", "truncated": False}
 
 
-def handle(conn):
+def handle(conn, name="control"):
     f = conn.makefile("rb")
     for raw in f:
         try:
@@ -219,7 +219,15 @@ def handle(conn):
             conn.sendall(b'{"ok":false,"error":"bad request"}\n')
             continue
         cmd = req.get("cmd")
+        if cmd in ("act_grab", "act_run", "act_cancel", "act_result") and conn.getsockname() == sock_path:
+            conn.sendall(b'{"ok":false,"error":"expected the actions socket"}\n')
+            return
         log(cmd)
+        if str(cmd).startswith(("pal_", "diag_")):
+            # on which socket the request came (review of PR 110): the palette's panel asks `dictate-palette.sock` only, and
+            # a request of the palette on the daemon's socket would be a fallback that the shared log does not show; the same
+            # for the diagnosis and `dictate-diagnose.sock` (block 11b)
+            log(f"socket={name} cmd={cmd}")
         window_capture = cmd in ("window_start", "window_toggle")
         if window_capture:
             if os.path.exists(os.path.join(ctl_dir, "legacy_window_capture")):
@@ -294,7 +302,8 @@ def handle(conn):
         elif cmd == "act_result":
             reply = {"ok": True, "text": act["result"]} if act["result"] is not None and req.get("id") == act["id"] else {"ok": False, "error": "No result yet"}
         elif cmd == "act_clear":
-            act.update(id=act["id"], text="", result=None)
+            if "id" not in req or req["id"] == act["id"]:
+                act.update(id=act["id"], text="", result=None)
             reply = {"ok": True}
         elif cmd == "diag_clear":
             diag.update(id=None, deselected=set(), symptom="", rounds=1)
@@ -392,7 +401,7 @@ PAL_CMDS = {
 PAL_QUESTION = f"{PAL_MARK} Frage: was ist ein Monad?"
 # Suchbegriff der Diagnose (trifft backup.service in UNITS); nie im Log von dictate-ui
 PAL_UNIT = "backup"
-PAL_OFF = {"ok": False, "error": "The command palette is off (Settings › Palette)"}
+PAL_OFF = {"ok": False, "error": "The command palette is off (Settings › Tools › Command palette)"}
 WEB = "https://example.org/?q={query}"
 
 
@@ -688,7 +697,7 @@ def diag_cmd(conn, cmd, req):
     if cmd == "diag_plan":
         prof = req.get("profile")
         if os.path.exists(os.path.join(ctl_dir, "diag_off")):
-            return {"ok": False, "error": "The diagnosis is off (Settings › Diagnose)"}
+            return {"ok": False, "error": "The diagnosis is off (Settings › Tools › Diagnosis)"}
         if not prof:
             return {"ok": True, "profiles": PROFILES}
         log(f"diag_plan_profile {prof}")
@@ -745,16 +754,26 @@ def diag_cmd(conn, cmd, req):
     return {"ok": False, "error": f"unknown command: {cmd}"}
 
 
-def main():
+def listen(path, name="control"):
     os.makedirs(os.path.dirname(sock_path), mode=0o700, exist_ok=True)
-    if os.path.exists(sock_path):
-        os.unlink(sock_path)
+    if os.path.exists(path):
+        os.unlink(path)
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    srv.bind(sock_path)
+    srv.bind(path)
     srv.listen(16)
     while True:
         conn, _ = srv.accept()
-        threading.Thread(target=handle, args=(conn,), daemon=True).start()
+        threading.Thread(target=handle, args=(conn, name), daemon=True).start()
+
+
+def main():
+    runtime = os.path.dirname(os.path.dirname(sock_path))
+    # the programs of the session on their own sockets: the text actions (block 9) and, since block 10c-2, the palette,
+    # which its panel asks directly (`pal_resolve`, `pal_ask`, `pal_chosen`), and the diagnosis (block 11b: its panel, the boot
+    # hint and the `diag_clear` of the overlay); the same handler serves them all
+    for name in ("dictate-actions.sock", "dictate-palette.sock", "dictate-diagnose.sock"):
+        threading.Thread(target=listen, args=(os.path.join(runtime, name), name.removeprefix("dictate-").removesuffix(".sock")), daemon=True).start()
+    listen(sock_path)
 
 
 main()

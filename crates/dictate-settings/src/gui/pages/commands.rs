@@ -102,7 +102,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.add_space(8.0);
         ui.add(
             egui::Label::new(small(
-                "Case and punctuation do not matter. The dictation language selects the column; in German dictation English phrases of several words work too, English single words are typed as words. Say \"wörtlich\" (\"literally\") first to type a command word as it is. The table shows one phrase per command; others work too, for example \"Klammer öffnen\", \"Anführungszeichen unten\", \"Klammeraffe\" and \"Gänsefüßchen auf\". A gender form is written only when you say it: \"Lehrer Doppelpunkt innen\" becomes Lehrer:innen (also with \"Sternchen\" or \"Unterstrich\", never the singular). Swiss quotes « » and the Austrian \"Beistrich\" need the region setting, which is not available yet.",
+                "Case and punctuation do not matter. The dictation language selects the column; in German dictation English phrases of several words work too, English single words are typed as words. Say \"wörtlich\" (\"literally\") first to type a command word as it is. The table shows one phrase per command; others work too, for example \"Klammer öffnen\", \"Anführungszeichen unten\", \"Klammeraffe\" and \"Gänsefüßchen auf\". A gender form is written only when you say it: \"Lehrer Doppelpunkt innen\" becomes Lehrer:innen (also with \"Sternchen\" or \"Unterstrich\", never the singular). Swiss quotes « » and the Austrian \"Beistrich\" follow the region on the General page.",
             ))
             .wrap(),
         );

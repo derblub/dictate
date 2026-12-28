@@ -26,11 +26,14 @@
 
 //! `dictate-settings`: Einstellungsfenster für dictate (egui). Einzelinstanz per Lock-Datei.
 //!
-//! Die Konfigurationslogik kommt aus dem Crate `dictate-config`, damit das Fenster keine Whisper-/CUDA-Bibliothek
-//! mitlinkt.
+//! The sibling `dictate` validates files and applies changes even when the daemon is stopped.
 
-use dictate_config as config;
+mod config;
 mod gui;
+// the guard of the test directories, shared by the tests of every crate (only for tests, std only)
+#[cfg(test)]
+#[path = "../../../tests/test_dir/mod.rs"]
+mod test_dir;
 /// Palette von Noctalia und Pixelwelle des Overlays aus derselben Quelle wie `dictate-ui` (Pfad, Parser, Rückfall, Maße;
 /// PLAN-wayland.md 6h, Regel 2, Lesart L45): beide Programme benutzen `dictate-gtk-kit`
 use dictate_gtk_kit as ui;
@@ -74,6 +77,8 @@ fn icon() -> Option<egui::IconData> {
 }
 
 fn main() -> eframe::Result<()> {
+    // prompts, the history, or a key typed in the wrong field
+    dictate_socket::no_core_dump();
     dictate_guard::panic_report::install();
     let lock = match single_instance() {
         Ok(l) => l,
@@ -85,11 +90,7 @@ fn main() -> eframe::Result<()> {
     // Mit `--page NAME` direkt auf eine Seite starten (Tests, Desktop-Aktionen); ohne `--page` auf Model, solange
     // Modell oder Silero-VAD fehlen
     let args: Vec<String> = std::env::args().collect();
-    let start = args
-        .windows(2)
-        .find(|w| w[0] == "--page")
-        .and_then(|w| gui::Page::from_arg(&w[1]))
-        .unwrap_or_else(|| gui::default_start_page(&gui::store::config_path()));
+    let start = args.windows(2).find(|w| w[0] == "--page").and_then(|w| gui::Page::from_arg(&w[1]));
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Dictate Settings")

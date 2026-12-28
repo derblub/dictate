@@ -17,8 +17,14 @@ Aufgabe), Messung der Modelle `diagnose-ai.md`. Diese drei Pläne beschreiben de
 Protokoll und Daemon-Teile gelten weiter.
 Kleine Funktionen und freie Modellwahl über mehrere Engines samt CPU-Weg (Bausteine 7 und 8, nur Plan) sowie die Messung
 des GlobalShortcuts-Portals: `PLAN-features.md`.
-Phase 1 (Kern abtrennen, Werkzeuge als eigene Programme; Messung und 14 Blöcke, nur Plan, Stand 17.12.2026):
-`PLAN-phase-1-core-split.md`.
+## Phase 1 am 27.12.2026
+
+Auf `main` bei `7e0dd2b` laufen Umschreiben, Textaktionen, Palette und Diagnose als eigene Programme.
+Die Blöcke 1 bis 11, 12a bis 12d und 13 sind integriert. Die Paketrezepte sind vorbereitet.
+Die [Konfiguration](../interfaces/configuration.md) lässt sich auf Wunsch mit `dictate config migrate` aufteilen.
+Block 12e trennt die Werkzeugtypen von der Diktatkonfiguration und den Fenstern.
+Für die [Abnahme](../../PLAN-phase-1-core-split.md#block-14-phase-1-acceptance) fehlen noch die vollständigen Laufnachweise
+und der Test auf dem echten Desktop. Der folgende Stand vom November ist historisch.
 
 ## Stand (26.11.2026)
 
@@ -26,19 +32,19 @@ Phase 1 (Kern abtrennen, Werkzeuge als eigene Programme; Messung und 14 Blöcke,
   installiert und am 23.11. von Daniel live abgenommen (Entscheidung 23). Geschichte, Entscheidungen 1–23 und die
   Liste „nicht belegt, beobachten“: `PLAN-wayland.md` (Kopf, 6h „Live-Abnahme W2–W6“, Abschnitt 7).
 - **Aufbau:** `dictate` (`daemon` als Dienst, `transcribe` zum Offline-Test), `dictate-ui` (Overlay als Layer-Fläche,
-  Halten über `EVIOCGKEY`, Textausgabe, Panels für Textaktionen, Diagnose und Palette, Sperre über logind),
+  Halten über `EVIOCGKEY`, Textausgabe, Sperre über logind; die Fenster für Textaktionen, Palette und Diagnose sind seit Block 9c, 10c und 11b eigene Programme `dictate-*-panel`),
   `dictate-settings` (Einstellungsfenster, egui, Noctalia-Farben). AwesomeWM und die X11-Wege sind entfernt (W7, auch
   aus chezmoi und `~`; Reste unter `/home/data/archiv/`); `x11rb` bleibt transitiv über arboard.
-- **Bausteine** (`ROADMAP.md`): Textaktionen (`act_*`, Seite „Actions“, standardmäßig aus), Befehlspalette (`pal_*`,
-  `src/palette/`, Seite „Palette“, standardmäßig an), Linux-Diagnose (`diag_*`, `src/diagnose/` mit 33 lesenden Proben,
-  Seite „Diagnose“, standardmäßig aus). Die Pläne `PLAN-actions.md`, `PLAN-palette.md`, `PLAN-diagnose.md`
+- **Bausteine** (`ROADMAP.md`): Textaktionen (`act_*`, `dictate-actions settings`, standardmäßig aus), Befehlspalette (`pal_*`,
+  `crates/dictate-palette/`, `dictate-palette settings`, standardmäßig an), Linux-Diagnose (`diag_*`, `crates/dictate-diagnose/` mit 33 lesenden Proben,
+  `dictate-diagnose settings`, standardmäßig aus; die drei Fenster öffnet auch die Seite „Tools“). Die Pläne `PLAN-actions.md`, `PLAN-palette.md`, `PLAN-diagnose.md`
   beschreiben den Stand unter AwesomeWM (Archiv); Protokoll und Daemon-Teile gelten weiter.
 - **Läuft:** User-Dienste `dictate.service` (`~/.cargo/bin/dictate daemon`) und `dictate-ui.service` (`dictate-ui run`,
   nur in einer Wayland-Sitzung); `niri/dictate-binds.kdl` über chezmoi (gepusht am 23.11.).
 - **Härtung der Units** (25.11., `docs/systemd-hardening.md`, englisch, weil die Units darauf verweisen):
   `dictate-ui.service` mit Dateisystem-, Kernel- und Netz-Optionen (`systemd-analyze` offline 9.2 → 1.4),
   `dictate.service` nur mit den Optionen ohne Namespace (9.2 → 5.9), weil die Programme der Diagnose als Kinder des
-  Daemons laufen und im Namespace Falsches melden. Regeln dazu unter „Fallen“. Installiert sind die neuen Units erst,
+  Daemons liefen und im Namespace Falsches melden (seit Block 11a unter `dictate-diagnose.service`). Regeln dazu unter „Fallen“. Installiert sind die neuen Units erst,
   wenn Daniel sie nach `~/.config/systemd/user/` kopiert (nur zusammen mit dem passenden `dictate-ui`: ein altes
   startete das Einstellungsfenster in der Sandbox). Beim nächsten AUR-Release installiert der PKGBUILD zusätzlich
   `docs/systemd-hardening.md` nach `/usr/share/doc/dictate/docs/` (der Tarball von 0.1.0 enthält die Seite nicht).
@@ -68,7 +74,7 @@ Phase 1 (Kern abtrennen, Werkzeuge als eigene Programme; Messung und 14 Blöcke,
    nächste Release folgt „Release und AUR“ unter „Fallen“.
 2. **Beobachten** (aus der Live-Abnahme, Liste in `PLAN-wayland.md` 6h): mehrere Monitore, fullscreen/maximized,
    Sperre im Abgang und Weg „Frame gemeldet“ (nur Unit-Test), Hinweis nach echtem unsauberem Boot-Ende, Schwelle
-   `CONFIDENT_*` (`src/palette/resolve.rs`) nach einigen Wochen, `ASK_FRAME` live, Diagnose-Messung mit Symptom und
+   `CONFIDENT_*` (`crates/dictate-palette/src/resolve.rs`) nach einigen Wochen, `ASK_FRAME` live, Diagnose-Messung mit Symptom und
    mit 33 Proben (`live_eval.rs`; Fall 2 prüft seit W7 die letzte Zeile des temp-loggers statt des Xorg-Logs),
    Prompt-Punkte (t16 knapp über 3×, „Dear Sam“ → „Lieber Sam“), Wackeln von `palette.sh` und `T3: route input method` unter Last (O7: zwei Läufe bei Last 17 mit je anderer Zeitprüfung rot), t18 im Sprachtest. Der Handtest von O6
    (Sperre über logind, Zwischenablage, Emoji, Gruppe „Clipboard and emoji“) ist am 23.11. von Daniel abgenommen.
@@ -80,9 +86,12 @@ Phase 1 (Kern abtrennen, Werkzeuge als eigene Programme; Messung und 14 Blöcke,
    `org.gnome.Settings.GlobalShortcutsProvider` fehlt); niri hat am 07.11.2026 nur die Tastenbelegung gemergt (#4744), noch in
    keinem Release: Wiedervorlage K1b beim nächsten niri-Release (erst ohne, dann mit `gnome-control-center`), bis dahin
    bleibt die Gruppe `input` Voraussetzung.
-4. **Voller Schutz für `dictate.service`** (Entscheidung in Daniels Auftrag, 25.11.: festhalten, nicht bauen): Der Daemon
-   behält Schreibzugriff auf den Heimatordner, weil die Programme der Diagnose als seine Kinder laufen und im
-   Namespace Falsches melden. Ausweg: Proben außerhalb der Sandbox starten (etwa als flüchtige Units), dann die
-   Dateisystem-Optionen wie bei `dictate-ui`. Das ändert den Probenstarter (`src/diagnose/run.rs`: Drossel, Frist,
-   Abholen, Katalog als einzige Schranke) und braucht Entwurf und Security-Review. Dazu `MemoryDenyWriteExecute` für
+   **Pakete der Werkzeuge** (Phase 1, Block 13b, 26.12.2026): Rezepte, CI-Bau und Release-Workflow sind im Repo, veröffentlicht ist nichts. Mit dem nächsten
+   Release gelten die Schritte in [release](release.md).
+4. **Voller Schutz für `dictate.service`**: gebaut in Phase 1, Block 13a (25.12.2026): kein Netz, Dateisystem-Optionen wie
+   `dictate-ui.service`, `systemd-analyze` offline 5.9 → 1.2 (`docs/systemd-hardening.md`). Nicht benutzte Systemdienste
+   und Eingabegeräte sind in allen Units außer der Diagnose gesperrt. In `/run` sieht jede dieser Units nur, was sie nennt (26.12.2026). Offen bleiben: eine Erlaubnisliste für das Laufzeitverzeichnis des Daemons (eigener Entwurf). Der Schutz von
+   `dictate-diagnose.service` selbst: Proben außerhalb der Sandbox starten (etwa als flüchtige Units) ändert den Probenstarter
+   (`crates/dictate-diagnose/src/run.rs`: Drossel, Frist, Abholen, Katalog als einzige Schranke) und braucht Entwurf und
+   Security-Review. Dazu `MemoryDenyWriteExecute` für
    `dictate-ui` und Daniels Handtest nach dem Installieren der Units (`docs/systemd-hardening.md`, „Open“).

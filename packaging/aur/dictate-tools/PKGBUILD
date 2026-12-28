@@ -1,0 +1,128 @@
+# Maintainer: Daniel Kurdoghlian <daniel@pushingpixels.at>
+#
+# The four tools around dictate, each a package of its own: one source, one build. They need neither CUDA nor ONNX Runtime and
+# work with either package of dictation, dictate or dictate-cpu. Each talks to dictation over a socket, and its window is opened
+# by dictate-ui. The shared file ~/.config/dictate/ai.toml belongs to no package.
+
+pkgbase=dictate-tools
+pkgname=('dictate-text' 'dictate-actions' 'dictate-palette' 'dictate-diagnose')
+pkgver=0.4.0
+pkgrel=1
+arch=('x86_64')
+url='https://github.com/derblub/dictate'
+license=('GPL-3.0-or-later')
+# The windows of the tools link GTK 4; the settings windows load what they need at runtime
+makedepends=(
+  'cargo'
+  'glib2'
+  'graphene'
+  'gtk4'
+  'pango'
+)
+options=('!lto')
+source=("dictate-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+# Updated by updpkgsums when tagging the release
+sha256sums=('7e4ccf8b6517100e7efdbf383dfc21e4c8b18e1231d72fcb3dae4bfdeaf5256d')
+
+_crates=(
+  -p dictate-text -p dictate-text-settings
+  -p dictate-actions -p dictate-actions-settings -p dictate-actions-panel
+  -p dictate-palette -p dictate-palette-settings -p dictate-palette-panel
+  -p dictate-diagnose -p dictate-diagnose-settings -p dictate-diagnose-panel
+)
+
+prepare() {
+  cd "dictate-$pkgver"
+  if [[ ! -d crates/dictate-text ]]; then
+    echo "dictate $pkgver has the tools inside dictate itself; this recipe needs a later release" >&2
+    return 1
+  fi
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "dictate-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release "${_crates[@]}"
+}
+
+check() {
+  cd "dictate-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  # Mock tests only; no test outside --ignored touches the network, the audio server or the running session
+  cargo test --frozen --release "${_crates[@]}"
+}
+
+# _package_tool PROGRAM...: the programs, the socket and the service of $pkgname, its entry in the menu and the licences
+_package_tool() {
+  cd "dictate-$pkgver"
+  local program units=usr/lib/systemd/user
+  for program in "$@"; do
+    install -Dm755 -t "$pkgdir/usr/bin" "target/release/$program"
+  done
+
+  # The unit files in the repository start the binaries from ~/.cargo/bin (cargo install)
+  install -Dm644 -t "$pkgdir/$units" "systemd/$pkgname.socket"
+  sed 's|%h/\.cargo/bin/|/usr/bin/|' "systemd/$pkgname.service" | install -Dm644 /dev/stdin "$pkgdir/$units/$pkgname.service"
+  if ! grep -q "^ExecStart=/usr/bin/$pkgname " "$pkgdir/$units/$pkgname.service"; then
+    echo "ExecStart in $pkgname.service does not point to /usr/bin/$pkgname" >&2
+    return 1
+  fi
+
+  install -Dm644 -t "$pkgdir/usr/share/applications" "packaging/$pkgname-settings.desktop"
+
+  # License, third-party notices and the additional permission (the header of every source file)
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE THIRD-PARTY-LICENSES.txt
+  sed -n '1,25s|^// \?||p' "crates/$pkgname/src/main.rs" | install -Dm644 /dev/stdin "$pkgdir/usr/share/licenses/$pkgname/NOTICE"
+  if ! grep -q '^Additional permission under GNU GPL version 3 section 7$' "$pkgdir/usr/share/licenses/$pkgname/NOTICE"; then
+    echo "NOTICE lacks the additional permission" >&2
+    return 1
+  fi
+  cp -r --no-preserve=mode licenses "$pkgdir/usr/share/licenses/$pkgname/"
+}
+
+# In each package: libglvnd, libxkbcommon and wayland are loaded by the settings window at runtime (dlopen, so namcap does not
+# see them). dictate, which dictate-cpu provides too, has dictate-ui, the icon and the niri shortcuts.
+
+package_dictate-text() {
+  pkgdesc='AI rewriting of dictated text for dictate'
+  depends=("dictate>=$pkgver" 'glibc' 'libgcc' 'libglvnd' 'libxkbcommon' 'wayland')
+  install=dictate-text.install
+  _package_tool dictate-text dictate-text-settings
+}
+
+package_dictate-actions() {
+  pkgdesc='Text actions on the selection for dictate: explain, translate, rephrase'
+  depends=("dictate>=$pkgver" 'glib2' 'glibc' 'graphene' 'gtk4' 'libgcc' 'libglvnd' 'libxkbcommon' 'wayland')
+  install=dictate-actions.install
+  _package_tool dictate-actions dictate-actions-settings dictate-actions-panel
+}
+
+package_dictate-palette() {
+  pkgdesc='Command palette for dictate'
+  depends=("dictate>=$pkgver" 'glib2' 'glibc' 'graphene' 'gtk4' 'libgcc' 'libglvnd' 'libxkbcommon' 'wayland')
+  optdepends=(
+    'dictate-actions: free questions, the clipboard explained and text actions'
+    'dictate-diagnose: Linux diagnosis from the palette'
+    'noctalia: clipboard history'
+    'rofi-emoji: emoji picker'
+    'playerctl: media controls'
+  )
+  install=dictate-palette.install
+  _package_tool dictate-palette dictate-palette-settings dictate-palette-panel
+}
+
+package_dictate-diagnose() {
+  pkgdesc='Linux diagnosis for dictate: what broke on this computer, and why'
+  depends=("dictate>=$pkgver" 'glib2' 'glibc' 'graphene' 'gtk4' 'libgcc' 'libglvnd' 'libxkbcommon' 'pango' 'wayland')
+  optdepends=(
+    'docker: container probes'
+    'tailscale: Tailscale probe'
+    'lm_sensors: temperature probe'
+  )
+  install=dictate-diagnose.install
+  _package_tool dictate-diagnose dictate-diagnose-settings dictate-diagnose-panel
+}

@@ -16,10 +16,14 @@
 #   deps    tests/deps/run.sh (tests of the check itself), then scripts/check-deps.sh: no workspace crate links a
 #           package that scripts/deps-policy.txt forbids for it (cargo tree, offline, no build; phase 1 plan, section
 #           2.2); a few seconds
+#   recorder Unit-Tests des Empfängers für Testdiktate vom Handy (tests/speech/test_recorder_server.py: Ids, Format,
+#           Größe, Header, Herkunft der Anfrage, Pfade, Dateirechte, Log, start/stop/check gegen Fakes); nur Python, etwa 16 s. Die App unter android/testrecorder baut
+#           Gradle, nicht dieses Skript (android/testrecorder/README.md)
 #   licenses cargo deny --workspace check licenses (alle Mitglieder; Erlaubnisliste in deny.toml) und THIRD-PARTY-LICENSES.txt passend zu
 #           Cargo.lock und Toolchain (scripts/third-party-licenses.py --check); offline, ohne Build, unter 2 s
 #   clippy  cargo clippy --release --all-targets, Warnungen sind Fehler (alle Mitglieder des Workspace, `default-members`)
 #   unit    cargo test --release (Mock-Tests, ohne ignorierte; alle Mitglieder des Workspace)
+#   startup Real services and settings windows one at a time, then dictation and overlay alone in nested niri
 #   wayland dictate-ui im verschachtelten niri (kopfloses sway, pixman) gegen einen Mock-Daemon: Overlay ohne Fokus und
 #           klick-durch, Kürzel aus niri/dictate-binds.kdl, Halten/Loslassen, Rückfall Umschalten, Abbruch; Textausgabe
 #           über Eingabemethode, virtuelle Tastatur und Zwischenablage in GTK, Alacritty und xterm (XWayland);
@@ -27,15 +31,21 @@
 #           auf einem privaten System-Bus (tests/wayland/run.sh, output.sh, actions.sh, lock.sh; Harness
 #           tests/wayland/nested/harness.sh, Laufzeitordner unter $DICTATE_TEST_ROOT/wl-run)
 #   gui     Einstellungsfenster im verschachtelten niri gegen den Mock, jede Seite schwebend in voller Größe
-#           (tests/gui/smoke.sh), dazu die Bedienung der Seite Diagnose über den Injektor und die Antworten des Mocks
-#           (tests/gui/diagnose.sh), die Seite History mit Suche, Löschen und Aufbewahrung (tests/gui/history.sh), den Schalter für Medien (tests/gui/media.sh), den Schalter für Zahlen (tests/gui/numbers.sh), die Liste „Download“ der Seite Model (tests/gui/model.sh), den Schalter für den Vorlauf-Puffer (tests/gui/preroll.sh) und das Thema aus der Noctalia-Palette, dunkel und hell (tests/gui/theme.sh;
+#           (tests/gui/smoke.sh), dazu die Fenster der Werkzeuge und der Weg dorthin (tests/gui/ai.sh,
+#           text.sh, actions.sh, palette.sh, diagnose.sh), das Aufteilen von config.toml auf der Seite General (tests/gui/split.sh), die Seite History mit Suche, Löschen und Aufbewahrung (tests/gui/history.sh), den Schalter für Medien (tests/gui/media.sh), den Schalter für Zahlen (tests/gui/numbers.sh), die Liste „Download“ der Seite Model (tests/gui/model.sh), den Schalter für den Vorlauf-Puffer (tests/gui/preroll.sh) und das Thema aus der Noctalia-Palette, dunkel und hell (tests/gui/theme.sh;
 #           gemeinsame Teile tests/gui/lib.sh, Harness wie bei wayland)
 #   speech  Vorlese-Testsatz über eine virtuelle Pulse-Quelle mit echtem Modell (tests/speech_testset.rs,
 #           Schwellen und Mehrheitsregel in tests/speech/thresholds.tsv); ohne Aufnahmen übersprungen (Aufnahmen unter
 #           $DICTATE_TEST_ROOT/audio/testset, übersteuert von DICTATE_TESTSET_DIR).
 #           DICTATE_SPEECH_RUNS=1 scripts/check.sh --only speech: ein Lauf je Satz statt Mehrheit aus drei (schneller)
+#           DICTATE_SPEECH_REGION=AT scripts/check.sh --only speech: dieselben Sätze mit der Stufe der Region AT (Standard DE)
+#           DICTATE_SPEECH_PROMPT='…' scripts/check.sh --only speech: Whisper bekommt diesen Prompt (nur zum Messen, Standard leer = aus)
+#           Beide Tests melden neben der CER eine zahlenblinde (Zahlen als Platzhalter, G7); die Schwellen gelten für die einfache CER
+#           Danach, wenn $DICTATE_TEST_ROOT/audio/german/index.tsv da ist (scripts/synth-german-testset.py), der synthetische
+#           deutsche Satz (tests/speech_german.rs: marks und start je Zeile, bekannte Fehlschläge in
+#           tests/speech/german-known-misses.tsv); Ergebnis speech-german.tsv
 #   gpu     übrige GPU-/Pulse-Tests (engine_real, stream_real ohne bench_*, daemon_pulse_real, daemon_audio_real,
-#           audio::tests::list_sources_real); Testaudio unter $DICTATE_TEST_ROOT/audio (nicht im Repo, fehlt es,
+#           daemon_preroll_pulse including list_sources_real); Testaudio unter $DICTATE_TEST_ROOT/audio (nicht im Repo, fehlt es,
 #           scheitert der Schritt)
 #
 # Testordner DICTATE_TEST_ROOT (scripts/test-root.sh, Vorgabe ${XDG_CACHE_HOME:-$HOME/.cache}/dictate-test, auf
@@ -59,7 +69,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$PWD
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" CARGO_TERM_COLOR=never
-# GUI-Programme nie auf dem echten Desktop öffnen: die Schritte wayland und gui starten sie nur im verschachtelten
+# GUI-Programme nie auf dem echten Desktop öffnen: die Schritte startup, wayland und gui starten sie nur im verschachtelten
 # niri (tests/wayland/nested/harness.sh). Die echte Sitzung darum hier schon entfernen; ein Programm ohne eigenes
 # Display findet so keins statt das echte (am 20.11. öffnete der damalige Schritt xephyr dictate-settings auf dem
 # echten Desktop)
@@ -70,43 +80,66 @@ source "$ROOT/scripts/test-root.sh"
 SKIP=77
 
 need() { command -v "$1" >/dev/null || { echo "FAILED: $1 is not installed (needed by this step)." >&2; return 1; }; }
-# Gemeinsam für wayland und gui: Programme des Harness und der Injektor (eigener Workspace)
-need_nested() {
-  need sway && need niri && need grim && need xkbcli && need python3 || return 1
-  python3 -c 'import PIL' || { echo "FAILED: python-pillow is needed (screenshots)"; return 1; }
+# The nested session and the input injector (separate workspace).
+need_session() {
+  need sway && need niri && need xkbcli && need python3 || return 1
   cargo build --locked --manifest-path tests/wayland/nested/Cargo.toml &&
     cargo test --locked --manifest-path tests/wayland/nested/Cargo.toml # Wächter (src/guard.rs)
 }
 
+need_nested() {
+  need grim || return 1
+  python3 -c 'import PIL' || { echo "FAILED: python-pillow is needed (screenshots)"; return 1; }
+  need_session
+}
+
 step_fmt() { cargo fmt --all --check -- --color never; }
 step_xref() { python3 scripts/module-xref.py --check; }
+# A bytecode folder per run: CPython trusts a .pyc by the whole second of the source's mtime and its size, so a probe that is
+# written, imported and reverted within one second would leave a cache that the next run uses for the reverted source
+# (review of 10a, re-check R2). `-I` ignores PYTHONPYCACHEPREFIX, `-X pycache_prefix` still works.
+step_recorder() { python3 -I -X pycache_prefix="$RUN/pycache" tests/speech/test_recorder_server.py; }
 step_deps() { tests/deps/run.sh && scripts/check-deps.sh; }
 step_licenses() {
   need cargo-deny || return 1
   cargo deny --offline --color never --workspace check licenses && python3 scripts/third-party-licenses.py --check
 }
 step_clippy() { cargo clippy --release --all-targets -- -D warnings; }
-# A socket path of dictate-text that does not exist: no test daemon reaches the program of the session, whose units may be
+# Socket paths of dictate-text, dictate-actions, dictate-palette and dictate-diagnose that do not exist: no test daemon reaches the programs of the session, whose units may be
 # installed on this machine (review of block 8, N7); tests that need the program start their own on a socket of their own
-step_unit() { DICTATE_TEXT_SOCKET="$RUN/no-dictate-text.sock" cargo test --release; }
+step_unit() { DICTATE_TEXT_SOCKET="$RUN/no-dictate-text.sock" DICTATE_ACTIONS_SOCKET="$RUN/no-dictate-actions.sock" DICTATE_PALETTE_SOCKET="$RUN/no-dictate-palette.sock" DICTATE_DIAGNOSE_SOCKET="$RUN/no-dictate-diagnose.sock" cargo test --release; }
+step_startup() {
+  python3 -c 'from gi.repository import Gio, GLib' || { echo "FAILED: python-gobject is needed (fake logind)"; return 1; }
+  need_session || return 1
+  cargo build --release --bin dictate --bin dictate-ui --bin dictate-text --bin dictate-text-settings \
+    --bin dictate-actions --bin dictate-actions-settings --bin dictate-palette --bin dictate-palette-settings \
+    --bin dictate-diagnose --bin dictate-diagnose-settings &&
+    tests/wayland/startup.sh
+}
 step_wayland() {
   need_nested || return 1
   python3 -c 'import gi; gi.require_version("Gtk", "4.0"); from gi.repository import Gtk' ||
     { echo "FAILED: python-gobject with GTK 4 is needed (test window)"; return 1; }
-  cargo build --release --bin dictate-ui --bin dictate-hotkey &&
+  cargo build --release --bin dictate-ui --bin dictate-hotkey --bin dictate-actions --bin dictate-actions-panel --bin dictate-palette --bin dictate-palette-panel --bin dictate-diagnose --bin dictate-diagnose-panel &&
     DICTATE_TEST_LOGS="$RUN/wayland" tests/wayland/run.sh
 }
 step_gui() {
-  need_nested && cargo build --release --bin dictate-settings &&
+  need_nested && cargo build --release --bin dictate --bin dictate-settings --bin dictate-text --bin dictate-text-settings --bin dictate-actions --bin dictate-actions-settings --bin dictate-palette --bin dictate-palette-settings --bin dictate-diagnose --bin dictate-diagnose-settings &&
     LOGS="$RUN/gui" tests/gui/smoke.sh "$ROOT/target/release/dictate-settings" &&
-    LOGS="$RUN/gui" tests/gui/diagnose.sh "$ROOT/target/release/dictate-settings" &&
     LOGS="$RUN/gui" tests/gui/history.sh "$ROOT/target/release/dictate-settings" &&
     LOGS="$RUN/gui" tests/gui/media.sh "$ROOT/target/release/dictate-settings" &&
     LOGS="$RUN/gui" tests/gui/numbers.sh "$ROOT/target/release/dictate-settings" &&
     LOGS="$RUN/gui" tests/gui/model.sh "$ROOT/target/release/dictate-settings" &&
     LOGS="$RUN/gui" tests/gui/preroll.sh "$ROOT/target/release/dictate-settings" &&
     LOGS="$RUN/gui" tests/gui/profiles.sh "$ROOT/target/release/dictate-settings" &&
-    LOGS="$RUN/gui" tests/gui/theme.sh "$ROOT/target/release/dictate-settings"
+    LOGS="$RUN/gui" tests/gui/theme.sh "$ROOT/target/release/dictate-settings" &&
+    LOGS="$RUN/gui" tests/gui/ai.sh "$ROOT/target/release/dictate-settings" &&
+    LOGS="$RUN/gui" tests/gui/split.sh "$ROOT/target/release/dictate-settings" &&
+    LOGS="$RUN/gui" tests/gui/small.sh "$ROOT/target/release/dictate-settings" &&
+    LOGS="$RUN/gui" tests/gui/text.sh "$ROOT/target/release/dictate-text" &&
+    LOGS="$RUN/gui" tests/gui/actions.sh "$ROOT/target/release/dictate-actions" &&
+    LOGS="$RUN/gui" tests/gui/palette.sh "$ROOT/target/release/dictate-palette" &&
+    LOGS="$RUN/gui" tests/gui/diagnose.sh "$ROOT/target/release/dictate-diagnose"
 }
 step_speech() {
   if ! compgen -G "$TESTSET_AUDIO/t*.wav" >/dev/null; then
@@ -114,7 +147,16 @@ step_speech() {
     return $SKIP
   fi
   need pactl && need paplay &&
-    DICTATE_NO_FALLBACK=1 DICTATE_SPEECH_OUT="$RUN/speech.tsv" cargo test --release --test speech_testset testset_over_pulse -- --ignored --nocapture --test-threads=1
+    DICTATE_NO_FALLBACK=1 DICTATE_SPEECH_OUT="$RUN/speech.tsv" cargo test --release --test speech_testset testset_over_pulse -- --ignored --nocapture --test-threads=1 &&
+    step_speech_german
+}
+# Synthetic German set (tests/speech_german.rs, scripts/synth-german-testset.py): runs only when its audio exists
+step_speech_german() {
+  if [[ ! -f "$GERMAN_AUDIO/index.tsv" ]]; then
+    echo "no synthetic German set in $GERMAN_AUDIO, skipped (scripts/synth-german-testset.py)"
+    return 0
+  fi
+  DICTATE_NO_FALLBACK=1 DICTATE_SPEECH_OUT="$RUN/speech-german.tsv" cargo test --release --test speech_german german_set_over_pulse -- --ignored --nocapture --test-threads=1
 }
 step_gpu() {
   need pactl && need paplay && need sox && need pipewire && need wireplumber && need pipewire-pulse && need pw-cli || return 1
@@ -122,14 +164,13 @@ step_gpu() {
   local sink="dictate_check_$$"
   pactl load-module module-null-sink "sink_name=$sink" sink_properties=device.description=dictate-check >/dev/null
   DICTATE_NO_FALLBACK=1 DICTATE_TEST_SOURCE="$sink.monitor" cargo test --release --test engine_real --test stream_real --test daemon_pulse_real --test daemon_audio_real --test daemon_preroll_pulse \
-    -- --ignored --nocapture --test-threads=1 --skip bench_ &&
-    DICTATE_NO_FALLBACK=1 cargo test --release --lib audio::tests::list_sources_real -- --ignored --exact
+    -- --ignored --nocapture --test-threads=1 --skip bench_
 }
 
 # name, in der Reihenfolge, in der sie laufen (billig zuerst)
-steps=(fmt xref deps licenses clippy unit wayland gui speech gpu)
+steps=(fmt xref deps recorder licenses clippy unit startup wayland gui speech gpu)
 # Schritte ohne gemeinsame Sperre (je unter etwa 2 s, kein Build)
-cheap_steps=" fmt xref deps licenses "
+cheap_steps=" fmt xref deps recorder licenses "
 
 # Gemeinsame Sperre des Rechners nehmen (siehe Kopf): einmal je Lauf, wartend; Deskriptor 8 bleibt offen, die Kinder
 # erben ihn, die Sperre fällt mit dem letzten Prozess. Danach läuft dieser Prozess und jedes Kind mit `nice -n 10`.
@@ -177,6 +218,7 @@ esac
 dictate_test_root || exit 2
 LOGROOT=$DICTATE_TEST_ROOT/logs/check
 TESTSET_AUDIO=${DICTATE_TESTSET_DIR:-$DICTATE_TEST_ROOT/audio/testset}
+GERMAN_AUDIO=${DICTATE_GERMAN_DIR:-$DICTATE_TEST_ROOT/audio/german}
 mkdir -p "$LOGROOT"
 exec 9>"$LOGROOT/.lock"
 flock -n 9 || { echo "FAILED: another scripts/check.sh is running (lock $LOGROOT/.lock)" >&2; exit 1; }

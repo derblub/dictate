@@ -1,0 +1,36 @@
+# Copyright (C) 2026 Daniel Kurdoghlian
+# Pushing Pixels, Vienna <https://pushingpixels.at>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "dictate-tool-window"
+description = "Frame of the settings windows of the dictate tools with the AI page they share (egui)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# a window without a screen, for the tests of the programs that bring a page
+testing = []
+
+[dependencies]
+# the types and checks of the AI settings, without the provider client: a window reaches no provider
+dictate-ai-config = { path = "../dictate-ai-config" }
+# which file holds which key, and the locked writer
+dictate-config-files = { path = "../dictate-config-files" }
+dictate-egui-kit = { path = "../dictate-egui-kit" }
+# the client of `dictate-text.sock` and of the daemon, and the private directory of the lock file
+dictate-socket = { path = "../dictate-socket" }
+serde_json = "1"
+toml = "1.2"
+toml_edit = "0.25"
+libc = "0.2"
+dirs = "7"
+eframe = { version = "0.38", default-features = false, features = ["glow", "wayland", "clipboard"] }
+egui = { version = "0.38", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[dev-dependencies]
+# what a window writes is what dictation reads
+dictate-config = { path = "../dictate-config" }

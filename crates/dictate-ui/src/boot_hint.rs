@@ -79,8 +79,8 @@ pub enum Answer {
     Show,
     /// `show: false, reason: "busy"`: gerade läuft eine Sammlung, nichts entschieden
     Busy,
-    /// Kein Daemon (Socket fehlt, Verbindung abgelehnt oder ohne Antwort zu)
-    DaemonDown,
+    /// Kein Diagnoseprogramm (Socket fehlt, Verbindung abgelehnt oder ohne Antwort zu)
+    NotRunning,
     /// Alles andere: aus, sauber, schon geprüft, unbekannt, Fehler, Frist
     No,
 }
@@ -102,7 +102,7 @@ impl Answer {
         match self {
             Answer::Show => "show",
             Answer::Busy => "busy",
-            Answer::DaemonDown => "no daemon",
+            Answer::NotRunning => "not running",
             Answer::No => "not needed",
         }
     }
@@ -145,8 +145,8 @@ impl Asker {
         self.asked += 1;
         match a {
             Answer::Show => Next::Show,
-            Answer::Busy | Answer::DaemonDown if self.asked < ATTEMPTS => Next::Ask(self.timing.retry),
-            Answer::Busy | Answer::DaemonDown | Answer::No => Next::Done,
+            Answer::Busy | Answer::NotRunning if self.asked < ATTEMPTS => Next::Ask(self.timing.retry),
+            Answer::Busy | Answer::NotRunning | Answer::No => Next::Done,
         }
     }
 }
@@ -177,7 +177,7 @@ mod tests {
 
     #[test]
     fn busy_and_a_missing_daemon_ask_again_up_to_four_times() {
-        for a in [Answer::Busy, Answer::DaemonDown] {
+        for a in [Answer::Busy, Answer::NotRunning] {
             let mut k = Asker::new(Timing::default());
             assert_eq!(k.attempt(), 1);
             for n in 1..ATTEMPTS {
@@ -194,7 +194,7 @@ mod tests {
         assert_eq!(k.answer(Answer::Show), Next::Show);
         let mut k = Asker::new(Timing::default());
         for _ in 1..ATTEMPTS {
-            assert_eq!(k.answer(Answer::DaemonDown), Next::Ask(Duration::from_secs(20)));
+            assert_eq!(k.answer(Answer::NotRunning), Next::Ask(Duration::from_secs(20)));
         }
         assert_eq!(k.answer(Answer::Show), Next::Show);
     }

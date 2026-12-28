@@ -95,7 +95,8 @@ fn sleep(ms: u64) {
 /// Der Daemon mit Attrappe als Engine und echtem Pulse-Zugriff; Drop beendet ihn und räumt auf.
 struct Daemon {
     sock: PathBuf,
-    dir: PathBuf,
+    /// the directory goes with its guard, after the `Drop` of this struct ran
+    _dir: daemon_common::TempDir,
     handle: Option<std::thread::JoinHandle<anyhow::Result<()>>>,
 }
 
@@ -116,9 +117,6 @@ impl Daemon {
             backend: Arc::new(MockBackend(Arc::new(Ctl::default()))),
             audio: Arc::new(PulseSource { reverify }),
             history: dir.join("state/history.jsonl"),
-            act_ttl: dictate::actions::store::TTL,
-            palette_env: None,
-            diagnose: dictate::diagnose::service::DiagDeps::unavailable(),
             client_uid: dictate::protocol::peer::own_uid(),
         };
         let mut cfg = Config { source: source.to_string(), idle_unload_s: 0, ..Config::default() };
@@ -126,7 +124,7 @@ impl Daemon {
         let s2 = sock.clone();
         let handle = std::thread::spawn(move || run_at_path_with_timings(cfg, None, &s2, deps, timings, false));
         wait("daemon", 5, || std::os::unix::net::UnixStream::connect(&sock).is_ok());
-        Daemon { sock, dir, handle: Some(handle) }
+        Daemon { sock, _dir: dir, handle: Some(handle) }
     }
 
     fn cmd(&self, c: &str) -> String {
@@ -157,7 +155,6 @@ impl Daemon {
 impl Drop for Daemon {
     fn drop(&mut self) {
         self.shutdown();
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -178,6 +175,19 @@ fn server_with_a_and_b() -> (PrivateServer, String, String) {
     let b = s.load_null_sink("dictate_pw_b");
     s.set_default_source("dictate_pw_b.monitor");
     (s, a, b)
+}
+
+#[test]
+#[ignore]
+fn list_sources_real() {
+    let server = PrivateServer::start();
+    server.load_null_sink("dictate_list_sink");
+    server.create_virtual_source("dictate_list_source");
+    server.assert_isolated();
+    let sources = dictate::audio::list_sources().unwrap();
+    assert!(sources.iter().any(|s| s.name == "dictate_list_source"));
+    assert!(sources.iter().all(|s| !s.name.ends_with(".monitor")));
+    assert!(sources.iter().filter(|s| s.default).count() <= 1);
 }
 
 #[test]

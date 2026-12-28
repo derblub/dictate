@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Dictate Diagnose Settings
+GenericName=Linux diagnosis settings
+Comment=Configure the Linux diagnosis of dictate
+Exec=dictate-diagnose settings
+Icon=dictate
+Terminal=false
+Categories=Settings;
+Keywords=diagnosis;system;logs;dictation;

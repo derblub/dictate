@@ -7,16 +7,18 @@ Zeilen auf stdout meldet (`focus in`, `focus out`, `click X Y`). Läuft nur im v
 
 `target.py text APP_ID [TEXT]`: Fenster mit einem mehrzeiligen Textfeld (GTK 4 spricht text-input-v3, also
 Eingabemethode T3), meldet jeden neuen Inhalt als `text <JSON>` (nur Testtexte) und Tasten mit Modifikatoren als
-`key NAME MODS`. Mit TEXT steht der Text im Feld und ist ganz markiert (PRIMARY, Textaktionen W3). Der Titel ist die
+`key NAME MODS` (Return und Enter auch ohne Modifikator: nichts darf eine Nachricht abschicken). Mit TEXT steht der Text im Feld und ist ganz markiert (PRIMARY, Textaktionen W3). Der Titel ist die
 APP_ID, außer die Umgebung setzt `TARGET_TITLE` (Testtext der Palette im Kontext, W5)."""
 import json
 import os
+import signal
 import sys
+import time
 
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import GLib, Gtk  # noqa: E402
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
 
 def say(line):
@@ -30,13 +32,33 @@ def text_window(app_id, initial=None):
     win.set_default_size(800, 600)
     view = Gtk.TextView()
     buf = view.get_buffer()
-    buf.connect("changed", lambda b: say("text " + json.dumps(b.get_text(b.get_start_iter(), b.get_end_iter(), False))))
+
+    def on_changed(b):
+        say("text " + json.dumps(b.get_text(b.get_start_iter(), b.get_end_iter(), False)))
+
+    # TARGET_SLOW_FILE (order.sh): SIGUSR1 blocks the window for the milliseconds the file contains (the file is removed),
+    # like a program that is busy; what arrives meanwhile is handled in one go afterwards. `block` tells the test that the
+    # window is busy, so the output that follows meets a busy field and not one that becomes busy later
+    def on_block():
+        try:
+            with open(os.environ["TARGET_SLOW_FILE"], encoding="ascii") as f:
+                busy = int(f.read()) / 1000
+            os.unlink(os.environ["TARGET_SLOW_FILE"])
+        except (KeyError, OSError):
+            return True
+        say("block")
+        time.sleep(busy)
+        say("unblock")
+        return True
+
+    GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGUSR1, on_block)
+    buf.connect("changed", on_changed)
     keys = Gtk.EventControllerKey()
     keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
 
     def on_key(_c, keyval, _code, state):
         mods = int(state & (Gtk.accelerator_get_default_mod_mask()))
-        if mods:
+        if mods or keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_ISO_Enter):
             say(f"key {Gtk.accelerator_name(keyval, 0)} {mods}")
         return False
 

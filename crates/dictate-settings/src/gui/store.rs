@@ -24,50 +24,248 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! Ohne Daemon: TOML direkt lesen und schreiben. Validierung, Kommentar erhaltendes Schreiben (toml_edit),
-//! atomares Ersetzen und Modus 0600 kommen aus `config.rs` (dieselbe Logik wie im Daemon).
+//! Offline editing uses the same validator and locked writer as the daemon, via the installed sibling.
 
 use super::dto::Settings;
 use std::path::{Path, PathBuf};
 
-/// Fehler mit optionalem Feldpfad (`ai.timeout_ms`).
-#[derive(Debug, Clone)]
-pub struct FieldError {
-    pub field: Option<String>,
-    pub msg: String,
-}
+pub use dictate_protocol::window::FieldError;
+use dictate_protocol::window::Request;
+use std::os::unix::ffi::OsStrExt;
 
 pub fn config_path() -> PathBuf {
-    crate::config::Config::default_path()
+    dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("dictate/config.toml")
 }
 
-/// Liest die TOML (fehlt sie, gelten die Defaults) als `Settings`. Eine fehlende Datei fällt nicht auf den
-/// Standardpfad zurück (sonst läse ein Test oder `--config` die echte Konfiguration).
+fn bytes(path: &Path) -> Vec<u8> {
+    path.as_os_str().as_bytes().to_vec()
+}
+
 pub fn load(path: &Path) -> Result<Settings, String> {
-    let cfg = if path.exists() { crate::config::Config::load(Some(path)).map_err(|e| format!("{e:#}"))? } else { crate::config::Config::default() };
-    Settings::from_value(cfg.to_json())
+    Settings::from_loaded(crate::config::request(Request::Load { path: bytes(path) }).map_err(|e| e.msg)?)
 }
 
-/// Prüft mit der Validierung aus `config.rs` (gegenüber der bisher gespeicherten Datei, siehe
-/// `Config::validate_save`) und schreibt die Datei.
-pub fn save(path: &Path, s: &Settings) -> Result<(), FieldError> {
-    use crate::config::Config;
-    // Fehlt die Datei, gelten die Defaults; eine unlesbare Datei ist keine bekannte Konfiguration
-    let current = if path.exists() { Config::load(Some(path)).ok() } else { Some(Config::default()) };
-    let cfg = Config::from_value(s.to_value())
-        .and_then(|c| c.validate_save(current.as_ref()).map(|()| c))
-        .map_err(|e| FieldError { field: (!e.field.is_empty()).then_some(e.field), msg: e.msg })?;
-    cfg.save(path).map_err(|e| FieldError { field: None, msg: format!("{e:#}") })
+pub fn source(path: &Path) -> Option<PathBuf> {
+    Some(crate::config::ConfigSet::of(path).dictation_file()).filter(|p| std::fs::symlink_metadata(p).is_ok())
+}
+
+/// Submit the original and edited states together. The sibling reads the current file under the write lock.
+pub fn save(path: &Path, from: Option<&Path>, saved: &Settings, s: &Settings) -> Result<Settings, FieldError> {
+    let loaded = crate::config::request(Request::Save { path: bytes(path), from: from.map(bytes), before: saved.to_value(), wanted: s.to_value() })?;
+    Settings::from_loaded(loaded).map_err(Into::into)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::{TestDir, TestPath};
 
-    fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("dictate-gui-{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
-        d.join("config.toml")
+    /// The configuration file in a directory of the test, removed when the returned guard drops.
+    fn tmp(name: &str) -> TestPath {
+        let dir = TestDir::new(&format!("gui-{name}"));
+        TestPath { path: dir.join("config.toml"), _dir: dir }
+    }
+
+    /// `s` with one change
+    fn gain(s: &Settings) -> Settings {
+        let mut s = s.clone();
+        s.max_gain_db = 7;
+        s
+    }
+
+    /// [`super::save`] for a window that loaded the file as it is now.
+    fn save(path: &Path, s: &Settings) -> Result<(), FieldError> {
+        super::save(path, super::source(path).as_deref(), &load(path).unwrap_or_default(), s).map(drop)
+    }
+
+    /// Another program changed the file after this window had loaded it: only what the user changed here is written, and the settings in `ai.toml` neither come back old nor block saving.
+    #[test]
+    fn saving_puts_back_nothing_that_changed_meanwhile() {
+        let p = tmp("meanwhile");
+        std::fs::write(&p, "threads = 4\n[vocabulary]\nterms = [\"old\"]\n[ai]\nprovider = \"anthropic\"\n").unwrap();
+        let loaded = load(&p).unwrap();
+        std::fs::write(&p, "threads = 5\n[vocabulary]\nterms = [\"new\"]\n[ai]\nprovider = \"anthropic\"\n").unwrap();
+        let ai = p.with_file_name("ai.toml");
+        std::fs::write(&ai, "schema_version = 2\nprovider = \"openai\"\nmodel = \"m\"\n").unwrap();
+        let mut s = loaded.clone();
+        s.language = "en".into();
+        assert_eq!(s.changes(&loaded).keys().collect::<Vec<_>>(), ["language"]);
+        super::save(&p, super::source(&p).as_deref(), &loaded, &s).unwrap();
+        let now = load(&p).unwrap();
+        assert_eq!((now.language.as_str(), now.threads, now.vocabulary.terms[0].as_str(), now.ai["provider"].as_str().unwrap()), ("en", 5, "new", "openai"));
+        assert!(std::fs::read_to_string(&ai).unwrap().contains("model = \"m\""));
+        // a change of the moved section is refused with the name of its file
+        let mut s = now.clone();
+        s.ai["model"] = "other".into();
+        let e = super::save(&p, super::source(&p).as_deref(), &now, &s).unwrap_err();
+        assert!(e.field.as_deref() == Some("ai") && e.msg.contains("ai.toml"), "{e:?}");
+    }
+
+    /// The file has a mistake, as valid TOML that dictation refuses or as none at all. Saving names the mistake and leaves the file alone; it never
+    /// puts the defaults in its place.
+    #[test]
+    fn a_file_with_a_mistake_is_never_replaced() {
+        let p = tmp("mistake");
+        for own in ["config.toml", "dictate.toml"] {
+            let file = p.with_file_name(own);
+            let start = if own == "config.toml" { "" } else { "schema_version = 2\n" };
+            for wrong in ["threads = 999\n", "[typing]\ndelay = 9\n", "language = 5\n", "= = 1\n"] {
+                std::fs::write(&file, format!("{start}support_url = \"https://a.example\"\n")).unwrap();
+                let loaded = load(&p).unwrap();
+                let broken = format!("{start}support_url = \"https://a.example\"\n{wrong}");
+                std::fs::write(&file, &broken).unwrap();
+                // the mistake was there before the window opened, or came while it was open
+                for saved in [Settings::default(), loaded] {
+                    let s = gain(&saved);
+                    let e = super::save(&p, Some(&file), &saved, &s).unwrap_err();
+                    assert!(e.field.is_none() && e.msg.contains(own), "{own}, {wrong}: {e:?}");
+                    assert_eq!(std::fs::read_to_string(&file).unwrap(), broken, "{own}, {wrong}");
+                }
+            }
+            // the old file is read for the tools, too
+            std::fs::remove_file(&file).unwrap();
+        }
+    }
+
+    /// The file is gone since the window loaded it: the window has everything that stood there, so it writes all of it, not its
+    /// last change on top of the defaults. The old file is no substitute for a lost `dictate.toml`.
+    #[test]
+    fn a_file_that_vanished_is_written_whole_or_not_at_all() {
+        let p = tmp("vanished");
+        let text = "language = \"it\"\n[typing]\ndelay_ms = 7\n[[profiles]]\nname = \"mail\"\n";
+        std::fs::write(&p, text).unwrap();
+        let loaded = load(&p).unwrap();
+        std::fs::remove_file(&p).unwrap();
+        let s = gain(&loaded);
+        let now = super::save(&p, Some(&p), &loaded, &s).unwrap();
+        assert_eq!((now.language.as_str(), now.typing.delay_ms, now.profiles.len(), now.max_gain_db), ("it", 7, 1, 7));
+        assert_eq!(load(&p).unwrap(), now);
+        // never there: only what differs from the defaults
+        std::fs::remove_file(&p).unwrap();
+        super::save(&p, None, &Settings::default(), &gain(&Settings::default())).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap().trim(), "max_gain_db = 7");
+
+        std::fs::write(&p, text).unwrap();
+        let own = p.with_file_name("dictate.toml");
+        std::fs::write(&own, "schema_version = 2\nlanguage = \"fr\"\n").unwrap();
+        let loaded = load(&p).unwrap();
+        std::fs::remove_file(&own).unwrap();
+        let e = super::save(&p, Some(&own), &loaded, &gain(&loaded)).unwrap_err();
+        assert!(e.msg.contains("dictate.toml is gone"), "{e:?}");
+        assert!(!own.exists() && std::fs::read_to_string(&p).unwrap() == text);
+    }
+
+    /// The window read no file, or one that an editor had only half written, and the whole one is there before Apply. The entries of both
+    /// sides go together where a list is a set; any other list stops the save, or every entry that the window has never seen would go.
+    #[test]
+    fn a_list_that_changed_on_both_sides_is_not_replaced() {
+        let p = tmp("list");
+        let whole = "threads = 4\n[vocabulary]\nterms = [\"one\", \"two\"]\n[[profiles]]\nname = \"mail\"\n[[profiles]]\nname = \"chat\"\n";
+        for own in ["config.toml", "dictate.toml"] {
+            let file = p.with_file_name(own);
+            let version = if own == "config.toml" { "" } else { "schema_version = 2\n" };
+            for seen in [None, Some("threads = 4\n[vocabulary]\nterms = [\"one\"]\n")] {
+                let _ = std::fs::remove_file(&file);
+                if let Some(half) = seen {
+                    std::fs::write(&file, format!("{version}{half}")).unwrap();
+                }
+                let (loaded, from) = (load(&p).unwrap(), super::source(&p));
+                std::fs::write(&file, format!("{version}{whole}")).unwrap();
+                let (mut terms, mut profiles) = (loaded.clone(), loaded.clone());
+                terms.vocabulary.terms.push("mine".into());
+                profiles.profiles.push(crate::gui::dto::Profile { name: "mine".into(), ..Default::default() });
+                let e = super::save(&p, from.as_deref(), &loaded, &profiles).unwrap_err();
+                assert!(e.field.as_deref() == Some("profiles") && e.msg.contains("nothing saved") && e.msg.contains(own), "{own}: {e:?}");
+                assert!(e.msg.contains("press Revert") && !e.msg.contains("mine"), "{e:?}");
+                assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("{version}{whole}"), "{own}");
+                let now = super::save(&p, from.as_deref(), &loaded, &terms).unwrap();
+                assert_eq!((now.vocabulary.terms, now.profiles.len()), (vec!["one".to_string(), "two".into(), "mine".into()], 2), "{own}");
+                std::fs::write(&file, format!("{version}{whole}")).unwrap();
+                // what is no list is saved, and the lists of the file stay
+                let now = super::save(&p, from.as_deref(), &loaded, &gain(&loaded)).unwrap();
+                assert_eq!((now.max_gain_db, now.vocabulary.terms.len(), now.profiles.len()), (7, 2, 2), "{own}");
+                // both sides made the same change
+                let mut same = loaded.clone();
+                same.vocabulary.terms = now.vocabulary.terms.clone();
+                super::save(&p, from.as_deref(), &loaded, &same).unwrap();
+            }
+            std::fs::remove_file(&file).unwrap();
+        }
+    }
+
+    /// Without a daemon a save waits for the split of `config.toml` and reads after it, as docs/interfaces/configuration.md says: what the
+    /// split has written counts, and the change lands in the new file.
+    #[test]
+    fn a_save_that_waits_reads_after_the_lock() {
+        let p = tmp("waits");
+        std::fs::write(&p, "threads = 3\n[vocabulary]\nterms = [\"one\"]\n").unwrap();
+        let loaded = load(&p).unwrap();
+        let split = crate::config::ConfigSet::of(&p).lock_old().unwrap();
+        let mut s = gain(&loaded);
+        s.vocabulary.terms.push("mine".into());
+        let saver = std::thread::spawn({
+            let (path, loaded) = (p.to_path_buf(), loaded.clone());
+            move || super::save(&path, Some(&path), &loaded, &s)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!saver.is_finished(), "the save waits");
+        let own = p.with_file_name("dictate.toml");
+        std::fs::write(&own, "schema_version = 2\nthreads = 5\n[vocabulary]\nterms = [\"one\", \"hand\"]\n").unwrap();
+        drop(split);
+        let now = saver.join().unwrap().unwrap();
+        assert_eq!((now.threads, now.max_gain_db, now.vocabulary.terms.join(" ")), (5, 7, "one hand mine".to_string()));
+        assert_eq!(load(&p).unwrap(), now);
+        assert!(!std::fs::read_to_string(&p).unwrap().contains("mine"));
+    }
+
+    /// The window and the file write the same list in the same form: with a file that nobody else has changed, every list can be saved.
+    #[test]
+    fn a_list_that_only_the_window_changed_is_saved() {
+        let p = tmp("list-alone");
+        let rest = "[vocabulary]\nterms = [\"one\"]\n[vocabulary.replacements]\n\"post gress\" = \"PostgreSQL\"\n[[profiles]]\nname = \"mail\"\nmatch_class = [\"thunderbird\"]\n[[profiles]]\nname = \"chat\"\nmatch_class = [\"a\", \"b\"]\nlanguage = \"en\"\n";
+        for (own, start) in
+            [("config.toml", "[actions]\nterminal_classes = [\"kitty\"]\n"), ("dictate.toml", "schema_version = 2\n[typing]\nterminal_classes = [\"kitty\"]\n")]
+        {
+            let file = p.with_file_name(own);
+            let text = format!("{start}{rest}");
+            let changes: [fn(&mut Settings); 5] = [
+                |s| s.vocabulary.terms.push("two".into()),
+                |s| s.vocabulary.replacements.push(("vue ex".into(), "Vuex".into())),
+                |s| s.profiles[1].match_class.push("c".into()),
+                |s| drop(s.profiles.remove(0)),
+                |s| s.actions.terminal_classes.push("foot".into()),
+            ];
+            for (i, change) in changes.into_iter().enumerate() {
+                std::fs::write(&file, &text).unwrap();
+                let loaded = load(&p).unwrap();
+                let mut s = loaded.clone();
+                change(&mut s);
+                assert_ne!(s, loaded, "{own}, {i}");
+                let now = super::save(&p, super::source(&p).as_deref(), &loaded, &s).unwrap_or_else(|e| panic!("{own}, {i}: {e:?}"));
+                assert_eq!(now, s, "{own}, {i}");
+            }
+            std::fs::remove_file(&file).unwrap();
+        }
+    }
+
+    /// Without a daemon, too, a change of `dictate.toml` by hand stays, also in the section that the user changes here.
+    #[test]
+    fn saving_keeps_a_change_by_hand_in_the_same_section() {
+        let p = tmp("by-hand");
+        for own in ["config.toml", "dictate.toml"] {
+            let file = p.with_file_name(own);
+            let version = if own == "config.toml" { "" } else { "schema_version = 2\n" };
+            std::fs::write(&file, format!("{version}[typing]\ndelay_ms = 5\n")).unwrap();
+            let loaded = load(&p).unwrap();
+            let text = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(&file, text.replace("delay_ms = 5", "delay_ms = 9 # by hand")).unwrap();
+            let mut s = loaded.clone();
+            s.typing.trailing_space = !s.typing.trailing_space;
+            let now = super::save(&p, super::source(&p).as_deref(), &loaded, &s).unwrap();
+            assert_eq!((now.typing.delay_ms, now.typing.trailing_space), (9, s.typing.trailing_space), "{own}");
+            assert_eq!(load(&p).unwrap(), now);
+            assert!(std::fs::read_to_string(&file).unwrap().contains("delay_ms = 9 # by hand"), "{own}");
+        }
     }
 
     #[test]
@@ -92,18 +290,42 @@ mod tests {
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
 
+    /// G4, decision D5: the region round-trips through the settings page, an old file without the key loads as `auto`,
+    /// and `auto` writes nothing.
+    #[test]
+    fn region_roundtrips_and_auto_is_not_written() {
+        let p = tmp("region");
+        std::fs::write(&p, "# old file\nthreads = 4\n").unwrap();
+        let mut s = load(&p).unwrap();
+        assert_eq!(s.region, "auto");
+        s.region = "CH".into();
+        save(&p, &s).unwrap();
+        assert!(std::fs::read_to_string(&p).unwrap().contains("region = \"CH\""));
+        assert_eq!(load(&p).unwrap().region, "CH");
+        s.region = "AT".into();
+        save(&p, &s).unwrap();
+        assert_eq!(load(&p).unwrap().region, "AT");
+        s.region = "auto".into();
+        save(&p, &s).unwrap();
+        assert_eq!(load(&p).unwrap().region, "auto");
+        s.region = "FR".into();
+        let e = save(&p, &s).unwrap_err();
+        assert_eq!(e.field.as_deref(), Some("region"));
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+
     #[test]
     fn save_roundtrips_profiles_and_modes() {
         let p = tmp("prof");
         let mut s = Settings::default();
         s.profiles.push(crate::gui::dto::Profile { name: "term".into(), match_class: vec!["kitty".into()], ..Default::default() });
-        s.ai.modes.retain(|(k, _)| k != "email");
+        s.ai["modes"].as_object_mut().unwrap().remove("email");
         s.features.history = true;
         save(&p, &s).unwrap();
         let back = load(&p).unwrap();
         assert_eq!(back.profiles, s.profiles);
         assert!(back.features.history);
-        assert_eq!(back.ai.modes.len(), crate::config::BUILTIN_MODES.len() - 1);
+        assert_eq!(back.mode_names().len(), Settings::default().mode_names().len() - 1);
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
 
@@ -112,18 +334,19 @@ mod tests {
         // so hatte das Fenster die eingebauten Modi wortgleich in die Datei geschrieben
         let p = tmp("frozen");
         let mut src = String::from("# mine\n[ai]\npreset = \"anthropic\"\nprovider = \"anthropic\"\n[ai.modes]\n");
-        for (name, prompt) in crate::config::BUILTIN_MODES {
+        for (name, prompt) in Settings::default().ai["modes"].as_object().unwrap() {
+            let prompt = prompt.as_str().unwrap();
             src.push_str(&format!("{name} = \"\"\"\n{prompt}\"\"\"\n"));
         }
         std::fs::write(&p, &src).unwrap();
         let mut s = load(&p).unwrap();
-        assert_eq!(s.ai.modes, Settings::default().ai.modes);
+        assert_eq!(s.ai["modes"], Settings::default().ai["modes"]);
         save(&p, &s).unwrap();
         let out = std::fs::read_to_string(&p).unwrap();
         assert!(out.contains("# mine") && !out.contains("[ai.modes]"), "{out}");
         // ein geänderter und ein entfernter Modus: nur diese stehen danach in der Datei
-        s.ai.modes.retain(|(k, _)| k != "email");
-        s.ai.modes.iter_mut().find(|(k, _)| k == "clean").unwrap().1 = "Fix it.".into();
+        s.ai["modes"].as_object_mut().unwrap().remove("email");
+        s.ai["modes"]["clean"] = "Fix it.".into();
         save(&p, &s).unwrap();
         let out = std::fs::read_to_string(&p).unwrap();
         assert!(out.contains("removed_modes = [\"email\"]") && out.contains("clean = \"Fix it.\"") && !out.contains("to_de"), "{out}");
@@ -136,11 +359,11 @@ mod tests {
         let p = tmp("model");
         let mut s = Settings::default();
         s.features.actions = true;
-        s.ai.preset = "anthropic".into();
-        s.ai.provider = "anthropic".into();
-        s.ai.model = "qwen2.5:7b-instruct".into();
+        s.ai["preset"] = "anthropic".into();
+        s.ai["provider"] = "anthropic".into();
+        s.ai["model"] = "qwen2.5:7b-instruct".into();
         assert_eq!(save(&p, &s).unwrap_err().field.as_deref(), Some("ai.model"));
-        s.ai.model.clear();
+        s.ai["model"] = "".into();
         save(&p, &s).unwrap();
         assert!(!std::fs::read_to_string(&p).unwrap().contains("model"));
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
@@ -158,141 +381,6 @@ mod tests {
         s.profiles.push(Default::default());
         let e = save(&p, &s).unwrap_err();
         assert!(e.field.unwrap().contains("profiles"));
-        let _ = std::fs::remove_dir_all(p.parent().unwrap());
-    }
-
-    #[test]
-    fn palette_page_saves_only_changes_and_reads_them_back() {
-        let p = tmp("palette-ok");
-        std::fs::write(&p, "# mine\n[palette]\nproject_depth = 3 # deeper\n").unwrap();
-        let mut s = load(&p).unwrap();
-        assert_eq!(s.palette.project_depth, 3);
-        s.palette.project_roots = vec!["/home/git".into(), "~/work".into()];
-        s.palette.frecency = false;
-        s.palette.timeout_ms = 12_000;
-        s.palette.web_search_url = "https://example.org/?s={query}".into();
-        s.ai.preset = "anthropic".into();
-        s.ai.provider = "anthropic".into();
-        s.palette.model = "claude-sonnet-5-5".into();
-        save(&p, &s).unwrap();
-        let out = std::fs::read_to_string(&p).unwrap();
-        assert!(out.contains("# mine") && out.contains("project_depth = 3 # deeper"), "{out}");
-        for line in
-            ["frecency = false", "timeout_ms = 12000", "model = \"claude-sonnet-5-5\"", "web_search_url = \"https://example.org/?s={query}\"", "\"~/work\""]
-        {
-            assert!(out.contains(line), "{line}: {out}");
-        }
-        assert!(!out.contains("enabled"), "{out}");
-        assert_eq!(load(&p).unwrap(), s);
-        let _ = std::fs::remove_dir_all(p.parent().unwrap());
-    }
-
-    #[test]
-    fn palette_page_errors_name_their_field_and_write_nothing() {
-        let p = tmp("palette-bad");
-        let field = |f: &dyn Fn(&mut Settings)| {
-            let mut s = Settings::default();
-            f(&mut s);
-            save(&p, &s).unwrap_err().field
-        };
-        assert_eq!(field(&|s| s.palette.project_roots = vec!["/ok".into(), "relative".into()]).as_deref(), Some("palette.project_roots[1]"));
-        assert_eq!(field(&|s| s.palette.project_roots = vec![String::new()]).as_deref(), Some("palette.project_roots[0]"));
-        assert_eq!(field(&|s| s.palette.web_search_url = "http://example.org/?q={query}".into()).as_deref(), Some("palette.web_search_url"));
-        assert_eq!(field(&|s| s.palette.web_search_url = "https://example.org/".into()).as_deref(), Some("palette.web_search_url"));
-        assert_eq!(field(&|s| s.palette.timeout_ms = 500).as_deref(), Some("palette.timeout_ms"));
-        assert_eq!(field(&|s| s.palette.project_depth = 5).as_deref(), Some("palette.project_depth"));
-        // ein Modell, das der Server nicht anbietet, nur bei eingeschalteter Palette (`validate_new`)
-        let wrong_model = |s: &mut Settings| {
-            s.ai.preset = "anthropic".into();
-            s.ai.provider = "anthropic".into();
-            s.palette.model = "qwen2.5:7b-instruct".into();
-        };
-        assert_eq!(field(&wrong_model).as_deref(), Some("palette.model"));
-        assert_eq!(field(&|s| s.palette.project_depth = 0).as_deref(), Some("palette.project_depth"));
-        assert!(!p.exists(), "nothing is written for an invalid page");
-        let mut s = Settings::default();
-        wrong_model(&mut s);
-        s.palette.enabled = false;
-        save(&p, &s).unwrap();
-        let _ = std::fs::remove_dir_all(p.parent().unwrap());
-    }
-
-    #[test]
-    fn diagnose_page_saves_only_changes_and_reads_them_back() {
-        let p = tmp("diagnose-ok");
-        std::fs::write(&p, "# mine\n[diagnose]\nrounds = 2 # fewer\n").unwrap();
-        let mut s = load(&p).unwrap();
-        assert_eq!((s.diagnose.rounds, s.diagnose.enabled), (2, false));
-        s.diagnose.enabled = true;
-        s.diagnose.timeout_ms = 120_000;
-        s.diagnose.report_kib = 64;
-        s.diagnose.temp_log_dir = "~/temps".into();
-        s.diagnose.ping_targets = vec![crate::config::PingTargetEntry { name: "nas".into(), address: "nas.example.org".into() }];
-        s.diagnose.pseudonymize = false;
-        s.diagnose.boot_hint = false;
-        s.ai.preset = "anthropic".into();
-        s.ai.provider = "anthropic".into();
-        s.diagnose.model = "claude-haiku-5-5".into();
-        save(&p, &s).unwrap();
-        let out = std::fs::read_to_string(&p).unwrap();
-        assert!(out.contains("# mine") && out.contains("rounds = 2 # fewer"), "{out}");
-        for line in [
-            "enabled = true",
-            "timeout_ms = 120000",
-            "report_kib = 64",
-            "temp_log_dir = \"~/temps\"",
-            "pseudonymize = false",
-            "boot_hint = false",
-            "model = \"claude-haiku-5-5\"",
-            "address = \"nas.example.org\"",
-        ] {
-            assert!(out.contains(line), "{line}: {out}");
-        }
-        assert_eq!(load(&p).unwrap(), s);
-        // zurück auf die Vorgaben: die Schlüssel, die schon in der Datei standen, behalten ihren Platz mit dem Wert der
-        // Vorgabe; die Liste der Ziele entfällt (keine leere Liste `ping_targets = []` als Altlast)
-        let mut back = load(&p).unwrap();
-        back.diagnose = crate::config::DiagnoseCfg::default();
-        save(&p, &back).unwrap();
-        let out = std::fs::read_to_string(&p).unwrap();
-        assert!(!out.contains("ping_targets") && out.contains("# mine") && out.contains("rounds = 3 # fewer"), "{out}");
-        assert_eq!(load(&p).unwrap().diagnose, crate::config::DiagnoseCfg::default());
-        let _ = std::fs::remove_dir_all(p.parent().unwrap());
-    }
-
-    #[test]
-    fn diagnose_page_errors_name_their_field_and_write_nothing() {
-        let p = tmp("diagnose-bad");
-        let target = |name: &str, address: &str| crate::config::PingTargetEntry { name: name.into(), address: address.into() };
-        let field = |f: &dyn Fn(&mut Settings)| {
-            let mut s = Settings::default();
-            f(&mut s);
-            save(&p, &s).unwrap_err().field
-        };
-        assert_eq!(field(&|s| s.diagnose.timeout_ms = 1000).as_deref(), Some("diagnose.timeout_ms"));
-        assert_eq!(field(&|s| s.diagnose.report_kib = 7).as_deref(), Some("diagnose.report_kib"));
-        assert_eq!(field(&|s| s.diagnose.report_kib = 193).as_deref(), Some("diagnose.report_kib"));
-        assert_eq!(field(&|s| s.diagnose.rounds = 0).as_deref(), Some("diagnose.rounds"));
-        assert_eq!(field(&|s| s.diagnose.rounds = 6).as_deref(), Some("diagnose.rounds"));
-        assert_eq!(field(&|s| s.diagnose.temp_log_dir = "relative".into()).as_deref(), Some("diagnose.temp_log_dir"));
-        assert_eq!(field(&|s| s.diagnose.temp_log_dir = "/a/../b".into()).as_deref(), Some("diagnose.temp_log_dir"));
-        assert_eq!(field(&|s| s.diagnose.ping_targets = vec![target("nas", "192.0.2.1"), target("", "")]).as_deref(), Some("diagnose.ping_targets[1].name"));
-        assert_eq!(field(&|s| s.diagnose.ping_targets = vec![target("nas", "-oProxy")]).as_deref(), Some("diagnose.ping_targets[0].address"));
-        assert_eq!(
-            field(&|s| s.diagnose.ping_targets = vec![target("nas", "192.0.2.1"), target("NAS", "192.0.2.2")]).as_deref(),
-            Some("diagnose.ping_targets[1].name")
-        );
-        // ein Modell, das der Server nicht anbietet, nur bei eingeschalteter Diagnose (`validate_new`)
-        let wrong_model = |s: &mut Settings| {
-            s.ai.preset = "anthropic".into();
-            s.ai.provider = "anthropic".into();
-            s.diagnose.model = "qwen2.5:7b-instruct".into();
-        };
-        let mut s = Settings::default();
-        wrong_model(&mut s);
-        save(&p, &s).unwrap();
-        s.diagnose.enabled = true;
-        assert_eq!(save(&p, &s).unwrap_err().field.as_deref(), Some("diagnose.model"));
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
 

@@ -1,0 +1,16 @@
+# Socket of dictate-diagnose, the Linux diagnosis (a separate program of dictate). systemd listens here and starts
+# dictate-diagnose.service on the first connection, so the program does not run until something asks it. The overlay
+# asks once after its start whether the last boot ended uncleanly.
+# Without this unit, dictation answers the diagnosis with a notice that dictate-diagnose is not installed or not enabled.
+# Interface: docs/interfaces/diagnose.md in the repository.
+
+[Unit]
+Description=dictate - socket of the Linux diagnosis (dictate-diagnose)
+
+[Socket]
+ListenStream=%t/dictate-diagnose.sock
+SocketMode=0600
+Accept=no
+
+[Install]
+WantedBy=sockets.target

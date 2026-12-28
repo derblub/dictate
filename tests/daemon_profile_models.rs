@@ -287,8 +287,6 @@ fn missing_or_unloadable_profile_model_fails_without_fallback_and_leaves_others_
     assert_eq!(ctl.loads.load(Ordering::SeqCst), 3);
     assert_eq!(*ctl.finished_models.lock().unwrap(), vec![global.clone(), global, broken]);
     assert!(ctl.peak_gpu_sessions.load(Ordering::SeqCst) <= MAX_GPU_ENGINES);
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 /// Live profile changes evict removed/replaced profile models without reloading the global model, and per-model idle
@@ -420,8 +418,6 @@ fn external_profile_load_failure_is_not_blocked_by_fingerprint() {
     assert_eq!(dictate_app(&h, &mut s, Some("signal"), "Recovered."), "Recovered. ");
     assert_eq!(ctl.load_attempts.load(Ordering::SeqCst), 3, "retry must attempt loading instead of hitting a blocked fingerprint");
     assert_eq!(*ctl.finished_models.lock().unwrap(), vec![profile_gpu]);
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 /// Regression (R2-2): on the default path (no profile models), a failed global load must run once in `Work::Load` and

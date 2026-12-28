@@ -12,7 +12,7 @@ publish = false
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-# the section [ai] as a JSON value after TOML (expand_modes), as dictate-config and dictate-text read it
+# the section [ai] as a JSON value after TOML (expand_modes), as dictate-config, dictate-text and dictate-actions read it
 serde_json = "1"
 # parse_endpoint reads the host the same way the HTTP client of dictate-net does
 url = "2"

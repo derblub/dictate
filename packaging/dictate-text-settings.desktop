@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Dictate AI Settings
+GenericName=AI settings
+Comment=Configure the language model that the tools of dictate share
+Exec=dictate-text settings
+Icon=dictate
+Terminal=false
+Categories=Settings;
+Keywords=ai;model;rewrite;dictation;
