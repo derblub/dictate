@@ -61,7 +61,7 @@ pub const UNDO_MAX_KEYS: usize = 2000;
 /// Das zuletzt getippte Diktat, soweit seitdem nichts anderes getippt wurde (für „rückgängig“).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Typed {
-    /// Länge in Graphem-Näherung ([`grapheme_count`])
+    /// Extended grapheme clusters in the text sent to the editor.
     pub count: usize,
     /// `app_id` der Sitzung
     pub app: Option<String>,
@@ -79,25 +79,25 @@ impl Typed {
     }
 }
 
-/// Anzahl der BackSpace-Tasten, die ein getippter Text braucht: Zeichen, aber ohne Kombinierzeichen,
-/// Variationsselektoren, Hautton-Modifikatoren und Zeichen nach einem Zero-Width-Joiner (Näherung für Grapheme).
+/// Estimate Backspace presses for editors that delete one extended grapheme at a time.
+/// Mirror dictate-ui's output::sanitize before segmentation so discarded controls
+/// cannot add keystrokes or split a cluster.
 pub fn grapheme_count(s: &str) -> usize {
-    let mut n = 0;
-    let mut joined = false;
-    for c in s.chars() {
-        let cp = c as u32;
-        let extends = matches!(cp, 0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE00..=0xFE0F | 0xFE20..=0xFE2F | 0x1F3FB..=0x1F3FF | 0xE0020..=0xE007F | 0x200C);
-        if c == '\u{200D}' {
-            joined = true;
-            continue;
-        }
-        if extends || joined {
-            joined = false;
-            continue;
-        }
-        n += 1;
+    use unicode_segmentation::UnicodeSegmentation;
+
+    if !s.chars().any(char::is_control) {
+        return s.graphemes(true).count();
     }
-    n
+    let typed: String = s
+        .chars()
+        .filter_map(|c| match c {
+            '\t' => Some(' '),
+            '\n' => Some('\n'),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .collect();
+    typed.graphemes(true).count()
 }
 
 /// Markiert das folgende Zeichen als Ergebnis eines Sprachbefehls (Unicode Private Use Area). Lebt nur innerhalb
@@ -285,6 +285,13 @@ mod tests {
         assert_eq!(grapheme_count("\u{2764}\u{FE0F}"), 1);
         assert_eq!(grapheme_count(""), 0);
         assert_eq!(Typed::new("ab\n", None).count, 3);
+    }
+
+    #[test]
+    fn undo_counts_only_displayed_clusters() {
+        assert_eq!(Typed::new("Ö🇦🇹 ", None).count, 3);
+        assert_eq!(Typed::new("a\r\nb\tc\u{7f}", None).count, 5);
+        assert_eq!(Typed::new("u\u{1b}\u{308}", None).count, 1);
     }
 
     #[test]
