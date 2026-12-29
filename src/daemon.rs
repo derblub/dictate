@@ -404,6 +404,12 @@ struct PendingCudaRecovery {
     status: Option<crate::engine::EngineStatus>,
 }
 
+struct Subscriber {
+    id: u64,
+    lines: SyncSender<Arc<str>>,
+    drained: Receiver<()>,
+}
+
 enum Msg {
     /// Anfrage; die Verbindungs-Id nennt den Besitzer, wenn sie über eine Subscriber-Verbindung kam
     Req(Request, Option<u64>, Sender<Reply>),
@@ -412,7 +418,7 @@ enum Msg {
         focus: Receiver<Option<String>>,
         reply: Sender<Reply>,
     },
-    Subscribe(u64, SyncSender<Arc<str>>),
+    Subscribe(Subscriber),
     Unsub(u64),
     Level(u64, Level),
     /// Pegel der reinen Pegelmessung (`meter`), Generation der Messaufnahme
@@ -1508,7 +1514,7 @@ struct Core {
     worker: Option<std::thread::JoinHandle<()>>,
     backend: Arc<dyn Backend>,
     audio: Arc<dyn AudioSource>,
-    subs: Vec<(u64, SyncSender<Arc<str>>)>,
+    subs: Vec<Subscriber>,
     /// Loaded models mirrored from the worker with their last-used timestamp (for per-model idle unload)
     cached_models: Vec<(PathBuf, Instant)>,
     /// Number of background `Work::Load` requests in flight
@@ -1617,10 +1623,10 @@ impl Core {
     fn emit(&mut self, ev: &Event) {
         let line: Arc<str> = format!("{}\n", ev.to_json()).into();
         // Langsame oder tote Subscriber fliegen raus, der Kern blockiert nie
-        self.subs.retain(|(id, s)| match s.try_send(line.clone()) {
+        self.subs.retain(|sub| match sub.lines.try_send(line.clone()) {
             Ok(()) => true,
             Err(TrySendError::Full(_)) => {
-                warn!("dropping slow subscriber {id}");
+                warn!("dropping slow subscriber {}", sub.id);
                 false
             }
             Err(TrySendError::Disconnected(_)) => false,
@@ -1881,6 +1887,8 @@ impl Core {
     }
 
     fn shutdown(&mut self) {
+        // Stop waiting for the optional rewrite. The worker still finishes local processing.
+        self.ai_cancel.store(true, Ordering::Relaxed);
         self.meter = None;
         self.recording = None;
         self.standing = None;
@@ -1890,7 +1898,20 @@ impl Core {
         if let Some(h) = self.worker.take() {
             let _ = h.join();
         }
-        self.subs.clear();
+        // Finish precedes Quit on the worker queue. After the join, deliver its result
+        // without applying deferred settings or starting the next recording.
+        if self.finalizing {
+            if let Some(Msg::Final(f)) = self.rx.try_iter().find(|msg| matches!(msg, Msg::Final(_))) {
+                self.publish_final(f);
+            }
+        }
+        // The socket writers run on detached threads. Close all queues before
+        // waiting for them to flush, with one shared socket timeout for slow readers.
+        let deadline = Instant::now() + SOCKET_WRITE_TIMEOUT;
+        let writers: Vec<_> = self.subs.drain(..).map(|sub| sub.drained).collect();
+        for writer in writers {
+            let _ = writer.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        }
     }
 
     /// Schickt einen `Load`-Auftrag an den Engine-Thread.
@@ -2491,6 +2512,20 @@ impl Core {
 
     // --- Verlauf ----------------------------------------------------------------------------------------
 
+    fn publish_final(&mut self, f: FinalMsg) {
+        let cancelled = f.cancelled || self.cancel_req;
+        self.cancel_req = false;
+        let (text, raw, keys) = if cancelled { (String::new(), String::new(), Vec::new()) } else { (f.text, f.raw, f.keys) };
+        info!("final: {} chars, audio {} ms, finalize {} ms, cancelled={}", text.chars().count(), f.audio_ms, f.finalize_ms, cancelled);
+        debug!("final: raw {} chars, {} keys", raw.chars().count(), keys.len());
+        if !cancelled && self.rec_window {
+            self.record_final(&text, &raw, &keys, f.app.as_deref());
+        } else if !cancelled {
+            info!("final belongs to the command palette: not in the history, not counted as typed");
+        }
+        self.emit(&Event::Final { text, cancelled, audio_ms: f.audio_ms, finalize_ms: f.finalize_ms, raw, keys });
+    }
+
     /// Nach einem getippten Diktat: Länge für „rückgängig“ merken und (bei `features.history`) den Verlauf
     /// schreiben.
     fn record_final(&mut self, text: &str, raw: &str, keys: &[String], app: Option<&str>) {
@@ -2629,16 +2664,16 @@ impl Core {
                     return true;
                 }
             }
-            Msg::Subscribe(id, sub) => {
+            Msg::Subscribe(sub) => {
                 let state: Arc<str> = format!("{}\n", Event::State { state: self.state() }.to_json()).into();
                 let overlay: Arc<str> = format!("{}\n", Event::Overlay { overlay: self.overlay.clone() }.to_json()).into();
                 let terminals: Arc<str> = format!("{}\n", Event::Terminals { classes: self.terminals.clone() }.to_json()).into();
-                if sub.try_send(state).is_ok() && sub.try_send(overlay).is_ok() && sub.try_send(terminals).is_ok() {
-                    self.subs.push((id, sub));
+                if sub.lines.try_send(state).is_ok() && sub.lines.try_send(overlay).is_ok() && sub.lines.try_send(terminals).is_ok() {
+                    self.subs.push(sub);
                 }
             }
             Msg::Unsub(id) => {
-                self.subs.retain(|(i, _)| *i != id);
+                self.subs.retain(|sub| sub.id != id);
                 if self.meter.as_ref().is_some_and(|m| m.owner == Some(id)) {
                     self.meter_off();
                 }
@@ -2882,23 +2917,13 @@ impl Core {
                 self.finalizing = false;
                 self.rec_model = RecModel::Global;
                 self.pending_global_load_err = None;
-                let cancelled = f.cancelled || self.cancel_req;
-                self.cancel_req = false;
-                let (text, raw, keys) = if cancelled { (String::new(), String::new(), Vec::new()) } else { (f.text, f.raw, f.keys) };
-                info!("final: {} chars, audio {} ms, finalize {} ms, cancelled={}", text.chars().count(), f.audio_ms, f.finalize_ms, cancelled);
-                debug!("final: raw {} chars, {} keys", raw.chars().count(), keys.len());
-                if !cancelled && self.rec_window {
-                    self.record_final(&text, &raw, &keys, f.app.as_deref());
-                } else if !cancelled {
-                    info!("final belongs to the command palette: not in the history, not counted as typed");
-                }
-                self.emit(&Event::Final { text, cancelled, audio_ms: f.audio_ms, finalize_ms: f.finalize_ms, raw, keys });
                 if let Some(path) = f.model_path.as_deref() {
                     self.touch_cached(path, Instant::now());
                 }
                 if self.session_loading == Some(self.rec_gen) {
                     self.session_loading = None;
                 }
+                self.publish_final(f);
                 // Aufgeschobene Konfiguration gilt, bevor eine nahtlos folgende Sitzung startet
                 if let Some(cfg) = self.pending.take() {
                     self.apply(cfg);
@@ -3229,10 +3254,12 @@ fn window_capture(toggle: bool, reader: &mut BufReader<UnixStream>, out: &mut Un
     }
 }
 
+const SOCKET_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+
 #[allow(clippy::too_many_arguments)]
 fn handle_conn(stream: UnixStream, core: Sender<Msg>, ids: Arc<AtomicU64>, audio: Arc<dyn AudioSource>, tools: Arc<Tools>) {
     let Ok(mut out) = stream.try_clone() else { return };
-    let _ = out.set_write_timeout(Some(Duration::from_secs(2)));
+    let _ = out.set_write_timeout(Some(SOCKET_WRITE_TIMEOUT));
     let mut reader = BufReader::new(stream);
     loop {
         let mut line = match read_limited_line(&mut reader) {
@@ -3288,7 +3315,8 @@ fn handle_conn(stream: UnixStream, core: Sender<Msg>, ids: Arc<AtomicU64>, audio
 #[allow(clippy::too_many_arguments)]
 fn subscribe(mut reader: BufReader<UnixStream>, out: UnixStream, core: Sender<Msg>, id: u64, audio: Arc<dyn AudioSource>, tools: Arc<Tools>) {
     let (stx, srx) = mpsc::sync_channel::<Arc<str>>(256);
-    if core.send(Msg::Subscribe(id, stx)).is_err() {
+    let (done, drained) = mpsc::channel();
+    if core.send(Msg::Subscribe(Subscriber { id, lines: stx, drained })).is_err() {
         return;
     }
     let out = Arc::new(Mutex::new(out));
@@ -3306,6 +3334,7 @@ fn subscribe(mut reader: BufReader<UnixStream>, out: UnixStream, core: Sender<Ms
             if let Ok(o) = wout.lock() {
                 let _ = o.shutdown(std::net::Shutdown::Both);
             }
+            let _ = done.send(());
         })
         .expect("Subscriber-Thread starten");
     // Lesen bis EOF/Fehler (das Schließen durch den Schreib-Thread weckt uns ebenfalls)

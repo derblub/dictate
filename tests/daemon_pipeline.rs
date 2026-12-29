@@ -222,6 +222,26 @@ fn history_on_off_and_clear() {
 }
 
 #[test]
+fn repeated_short_dictations_release_capture_and_reuse_one_session() {
+    let mut cfg = quick_cfg();
+    cfg.features.history = true;
+    cfg.history.max_entries = 4;
+    let (mut h, mut s) = ready(cfg);
+    for _ in 0..128 {
+        let (text, keys, _) = dictate(&h, &mut s, None, "Öl 🇦🇹");
+        assert_eq!(text, "Öl 🇦🇹 ");
+        assert!(keys.is_empty());
+        assert_eq!(h.ctl.live_recordings.load(Ordering::SeqCst), 0);
+    }
+    assert_eq!(h.ctl.loads.load(Ordering::SeqCst), 1);
+    assert_eq!(h.ctl.peak_sessions.load(Ordering::SeqCst), 1);
+    assert_eq!(h.req(r#"{"cmd":"history"}"#)["entries"].as_array().unwrap().len(), 4);
+    h.cmd("shutdown");
+    h.join().unwrap();
+    assert_eq!(h.ctl.live_sessions.load(Ordering::SeqCst), 0);
+}
+
+#[test]
 fn history_defaults_are_off_and_seven_days() {
     let c = Config::default();
     assert!(!c.features.history, "the history is off by default");

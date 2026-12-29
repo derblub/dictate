@@ -44,7 +44,7 @@ use rustix::io::Errno;
 use serde_json::{json, Value};
 use std::fs::File;
 use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -288,6 +288,17 @@ impl History {
         let mut f = File::from(fs::openat(&edit.dir, &edit.name, flags, Mode::RUSR | Mode::WUSR).with_context(opening)?);
         // eine schon vorhandene Datei mit weiteren Rechten wird enger gestellt (am geöffneten Handle, nie am Pfad)
         f.set_permissions(std::fs::Permissions::from_mode(0o600)).with_context(|| format!("setting permissions of {}", self.path.display()))?;
+        // A short write or a crash can leave the last record without a newline.
+        // Never join the next dictation to it, even when counts are cached.
+        if let Some(previous) = &edit.original {
+            if let Some(offset) = previous.metadata()?.len().checked_sub(1) {
+                let mut last = [0];
+                previous.read_exact_at(&mut last, offset)?;
+                if last != [b'\n'] {
+                    f.write_all(b"\n")?;
+                }
+            }
+        }
         writeln!(f, "{line}")?;
         drop(f);
         let new = (count + 1, oldest.or(Some(epoch_secs(now))));
@@ -510,6 +521,23 @@ mod tests {
         h.clear().unwrap();
         assert!(!h.path().exists());
         h.clear().unwrap();
+    }
+
+    #[test]
+    fn append_after_an_interrupted_record_starts_a_fresh_line() {
+        let d = temp();
+        let h = History::new(d.join("history.jsonl"));
+        let now = at(T0);
+        let policy = pol(10, 7);
+        h.append(None, "one", "one", policy, now).unwrap();
+        let mut file = std::fs::OpenOptions::new().append(true).open(h.path()).unwrap();
+        file.set_len(file.metadata().unwrap().len() - 1).unwrap();
+        h.append(None, "two", "two", policy, now).unwrap();
+        file.write_all(b"{\"raw\":").unwrap();
+        drop(file);
+        let reopened = History::new(h.path().to_path_buf());
+        reopened.append(None, "three", "three", policy, now).unwrap();
+        assert_eq!(texts(&reopened, "", 10, policy, now), ["three", "two", "one"]);
     }
 
     #[test]

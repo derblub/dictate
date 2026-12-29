@@ -220,6 +220,28 @@ fn slow_ai_request_does_not_block_the_core() {
 }
 
 #[test]
+fn shutdown_during_rewrite_delivers_local_text_without_waiting_for_the_provider() {
+    let m = Mock::start(|_| Resp::ok(json!({"message": {"content": "Late."}})).delayed(8000));
+    let mut c = cfg(&m.url, 30_000);
+    c.features.history = true;
+    let (mut h, mut s) = ready(c);
+    *h.ctl.finish_text.lock().unwrap() = Some("hallo".into());
+    h.cmd("start");
+    h.cmd("stop");
+    h.wait_until("rewrite request", || !m.requests().is_empty());
+    h.cmd("start");
+
+    let start = std::time::Instant::now();
+    h.cmd("shutdown");
+    h.join().unwrap();
+    assert!(start.elapsed() < std::time::Duration::from_secs(3));
+    let events = s.until(|e| matches!(e, Event::Final { .. }));
+    assert_eq!(final_text(&events), "hallo ");
+    assert!(std::fs::read_to_string(h.history_path()).unwrap().contains("hallo"));
+    assert_eq!(h.ctl.live_recordings.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[test]
 fn cancel_during_the_ai_call_returns_without_waiting_for_the_timeout() {
     // Der Mock antwortet erst nach 8 s, das Timeout ist 30 s: ohne Abbruch-Flag bliebe der Daemon so lange in finalizing.
     let n = std::sync::atomic::AtomicUsize::new(0);
