@@ -433,7 +433,7 @@ fn default_model_banner(app: &mut App, ui: &mut Ui) {
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if running {
-                    if link_button(ui, "Cancel").clicked() {
+                    if link_button(ui, "Cancel").accessible_name("Cancel default model download").clicked() {
                         for entry in defaults {
                             if let Some(d) = app.downloads.get(entry.id) {
                                 if let Some(j) = &d.job {
@@ -444,7 +444,7 @@ fn default_model_banner(app: &mut App, ui: &mut Ui) {
                     }
                     let frac = if total > 0 { done as f32 / total as f32 } else { 0.0 };
                     ui.label(small(format!("{:.0}%", frac * 100.0)));
-                    pixel_meter(ui, frac);
+                    pixel_meter(ui, "Default model download", frac);
                 } else {
                     let label = if is_cuda_parakeet { "Download Parakeet (CPU)" } else { "Download default model" };
                     let btn = primary_button(ui, label, true);
@@ -603,7 +603,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     }
                     state => {
                         let active = state == UseChip::InUse;
-                        if chip(ui, if active { "In use" } else { "Use" }, active).clicked() && !active {
+                        let label = if active { "In use" } else { "Use" };
+                        if chip(ui, label, active).accessible_name(format!("{label} {}", m.file)).clicked() && !active {
                             *installed_model_field(&mut app.edited, voice_activity) = config_path_for(&m.file);
                         }
                     }
@@ -648,7 +649,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                             ui.label(small("int8 installed. Try downloading fp32 again in 15 minutes."));
                         }
                         Some(DlState::Failed(m)) => {
-                            ui.add(egui::Label::new(text(m.clone(), Size::Small, egui::FontFamily::Proportional, th().error)).wrap());
+                            let message = ui.add(egui::Label::new(text(m.clone(), Size::Small, egui::FontFamily::Proportional, th().error)).wrap());
+                            // The default banner can repeat this error. Announce it only here.
+                            announce(&message);
                         }
                         _ => {
                             if let Some(entry) = c.spec {
@@ -681,9 +684,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     match app.downloads.get(&c.id).map(|d| (d.progress.clone(), d.job.is_some())) {
                         Some((p, true)) => {
                             let frac = if p.total > 0 { p.done as f32 / p.total as f32 } else { 0.0 };
-                            pixel_meter(ui, frac);
+                            pixel_meter(ui, &format!("Download {}", c.id), frac);
                             ui.label(small(format!("{:.0}%", frac * 100.0)));
-                            if link_button(ui, "Cancel").clicked() {
+                            if link_button(ui, "Cancel").accessible_name(format!("Cancel download of {}", c.id)).clicked() {
                                 cancel = Some(c.id.clone());
                             }
                         }
@@ -697,7 +700,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                                     RowAction::DownloadFp32 => "Download fp32",
                                     _ => "Download",
                                 };
-                                let button = secondary_button(ui, label);
+                                let button = secondary_button(ui, label).accessible_name(format!("{label} {}", c.id));
                                 layout_log::note(ui, || format!("model.download.{}", c.id), &button);
                                 if button.clicked() {
                                     start = Some(c.clone());

@@ -548,9 +548,15 @@ fn paint_pixel(ui: &Ui, rect: Rect, color: Color32) {
 }
 
 /// Pixel-Meter: 8 Zellen, Zelle 8 px auf 11 px Raster, gefüllt Akzent, leer Text 12 %.
-pub fn pixel_meter(ui: &mut Ui, frac: f32) -> Response {
+pub fn pixel_meter(ui: &mut Ui, label: &str, frac: f32) -> Response {
     let (cells, size, pitch) = (8usize, 8.0, 11.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(pitch * cells as f32 - (pitch - size), size), Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, label));
+    ui.ctx().accesskit_node_builder(resp.id, |node| {
+        node.set_min_numeric_value(0.0);
+        node.set_max_numeric_value(100.0);
+        node.set_numeric_value((frac.clamp(0.0, 1.0) * 100.0).round() as f64);
+    });
     let filled = (frac.clamp(0.0, 1.0) * cells as f32).round() as usize;
     for i in 0..cells {
         let r = Rect::from_min_size(rect.min + vec2(i as f32 * pitch, 0.0), Vec2::splat(size));
@@ -803,6 +809,20 @@ mod tests {
         assert_eq!(frame(Some("Duplicate")), alert);
         assert!(frame(None).is_empty());
         assert_eq!(typed, "kept");
+    }
+
+    #[test]
+    fn download_meter_reports_its_model_and_percentage_without_announcing_each_tick() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let out = ctx.run_ui(Default::default(), |ui| {
+            pixel_meter(ui, "Download example", 0.427);
+        });
+        let tree = out.platform_output.accesskit_update.unwrap();
+        let (_, node) = tree.nodes.iter().find(|(_, n)| n.role() == egui::Role::ProgressIndicator).unwrap();
+        assert_eq!(node.label(), Some("Download example"));
+        assert_eq!((node.min_numeric_value(), node.numeric_value(), node.max_numeric_value()), (Some(0.0), Some(43.0), Some(100.0)));
+        assert_eq!(node.live(), None);
     }
 
     #[test]
