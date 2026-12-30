@@ -1894,7 +1894,11 @@ mod tests {
         });
         let tree = output.platform_output.accesskit_update.unwrap();
         let tabs: Vec<_> = tree.nodes.iter().filter(|(_, n)| n.role() == egui::Role::Tab).map(|(_, n)| (n.label(), n.is_selected())).collect();
-        assert_eq!(tabs, Page::ALL.map(|page| (Some(page.label()), Some(page == Page::Audio))));
+        // The flat update comes from an IdMap. Its iteration order is independent of the tab order.
+        assert_eq!(tabs.len(), Page::ALL.len());
+        for page in Page::ALL {
+            assert!(tabs.contains(&(Some(page.label()), Some(page == Page::Audio))), "{}", page.label());
+        }
     }
 
     /// The way out stands at the end of a message, so the line at the bottom shows all of it, also in the smallest window, and the buttons
