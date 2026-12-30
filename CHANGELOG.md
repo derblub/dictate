@@ -39,6 +39,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- On niri 26.12, XWayland windows that read typed text late now receive the intended punctuation.
 - Local dictation remains available when `ai.toml` cannot be read or contains invalid settings. Repair the file and reload to resume rewriting.
 - "Clear history" and "Delete" tell when they fail, and the list stays. Dictation confirms the deletion only when the file is really gone, and
   says so if `history.jsonl` is a symbolic link. Neither the link nor the file behind it is touched then, also not by "Delete" and when old entries

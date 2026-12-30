@@ -151,6 +151,10 @@ send_final "$TEXT"
 check "T2: route keyboard for a keyboard-only app" wait_route keyboard "$n"
 check "T2: GTK field gets the exact text (umlauts, ß, €, quotes)" nested_wait 8 text_is kb "$TEXT"
 wait_done "$d0"
+# Shift+3 on the nested German keyboard gives §. The virtual map would give „ instead.
+nkeys shift+3
+nflush
+check "T2: physical input uses the configured layout after typing" nested_wait 5 text_is kb "${TEXT}§"
 # paste-last (F1): das letzte Diktat noch einmal, zweimal aufgerufen zweimal; Steuerbefehl ohne Text im Aufruf
 before=$(text_of kb)
 d0=$(done_count)

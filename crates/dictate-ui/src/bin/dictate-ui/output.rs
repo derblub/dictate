@@ -28,10 +28,9 @@
 //! (`ui::output::Queue`, Hauptthread) der Reihe nach aus. Weg je Auftrag nach `ui::output::route`: Eingabemethode
 //! (T3), Einfügen über die Zwischenablage (`clip`) oder eigene virtuelle Tastatur (T2).
 //!
-//! Vor jedem Auftrag wird gewartet, bis Ctrl/Shift/Alt/Super losgelassen sind (Regel 2; Tastenzustand wie beim Halten
-//! nur über `EVIOCGKEY`, die Geräte sind nur dafür kurz offen). Ist der Zustand nicht lesbar, wird nie eingefügt
-//! (`Ctrl+V` braucht ihn), aber getippt: die virtuelle Tastatur hat ihren eigenen Modifikator-Zustand und löst keine
-//! niri-Kürzel aus (S2, gemessen).
+//! Wait for Ctrl/Shift/Alt/Super release before each job (rule 2, briefly opening devices only for `EVIOCGKEY`).
+//! If the state is unreadable, type instead of pasting. The virtual keymap has its own modifier state. In niri 26.12 keys
+//! also go through bindings, but they do not inherit a physically held Alt (tested in `tests/wayland/output.sh`).
 //!
 //! Abbruch (Mod+Ctrl+E) über eine gemeinsame Nummer ([`Control`]): der laufende Auftrag hört nach dem aktuellen
 //! Anschlag auf; nach dem `Ctrl+V` kommt die Zwischenablage erst nach dem Abholen zurück (Befund 2, `clip`). Beim Beenden lässt die
@@ -627,7 +626,7 @@ impl Worker {
         if by_keys {
             self.keys_sent = Some((window, Instant::now()));
         }
-        // Vor dem Zerstören alles loslassen (auch nach einem Fehler; `Drop` von Vkbd)
+        // Release all keys even on failure. The device itself lives with the Wayland connection.
         drop(kbd);
         let flushed = self.wl.flush();
         if flushed.is_ok() && matches!(res, Ok(Done::Written)) && !self.stopped(job.id) {
@@ -725,7 +724,11 @@ impl Worker {
                         return CtrlV::TakenOver;
                     }
                     began.store(true, Ordering::SeqCst);
-                    if let Err(e) = kbd.set_keymap(&Keymap::standard()).and_then(|()| kbd.stroke(&Stroke::ctrl_v())).and_then(|()| wl.flush()) {
+                    if let Err(e) = kbd.set_keymap(&Keymap::standard()) {
+                        return CtrlV::Failed(e);
+                    }
+                    kbd.stroke(&Stroke::ctrl_v());
+                    if let Err(e) = wl.flush() {
                         return CtrlV::Failed(e);
                     }
                     kbd.flushed();
@@ -813,7 +816,7 @@ impl Worker {
     /// Ein Anschlag: senden, `flush`, dann die Pause (`typing.delay_ms`) mit Verteilen
     fn tap(&mut self, kbd: &mut Vkbd, s: &Stroke, cfg: &OutCfg) -> Result<(), String> {
         self.began.store(true, Ordering::SeqCst);
-        kbd.stroke(s)?;
+        kbd.stroke(s);
         self.wl.flush()?;
         kbd.flushed();
         self.wl.pump(Instant::now() + Duration::from_millis(cfg.delay_ms))

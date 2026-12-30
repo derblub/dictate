@@ -12,7 +12,11 @@ Aus der früheren `CLAUDE.md` (Abschnitt „Arbeitsweise mit Agenten“ und Fall
   (`Keymap::for_text`), und auf dem Code von V nie etwas anderes als `v` und `V`. niri verschickt eine Belegung nur, wenn sie
   nicht die zuletzt verschickte ist; ein seitdem gestartetes Programm läse sonst mit der echten Tastatur, darum trägt jede
   einen eigenen Namen (`to_xkb`). Jede Taste in einem `flush` drücken und
-  loslassen (niri lässt beim Zerstören nicht los). Trägt die Zwischenablage `x-kde-passwordManagerHint: secret`,
+  loslassen (niri 26.04 lässt beim Zerstören nicht los).
+  Keep the virtual keyboard for the lifetime of the output connection. On niri 26.12 removing it restores the seat
+  keymap immediately, so delayed XWayland clients can read the wrong punctuation. Release keys and modifiers after
+  every job. Physical input restores the configured keymap (see the X11, xterm and Shift+3 checks in `tests/wayland/output.sh`).
+  Trägt die Zwischenablage `x-kde-passwordManagerHint: secret`,
   wird getippt und nur der Hinweis gelesen. Eingabemethode nur für die Dauer einer Ausgabe (eine dauerhafte legte
   fcitx5/ibus lahm); niri schickt ihr `activate` erst nach einer Rundreise. Inhalte und Text nie loggen.
   **Ein Text, ein Weg** (Block 11c, `ui::output::route`, `tests/wayland/order.sh`): Text über T3 und Tasten von T2 haben keine
