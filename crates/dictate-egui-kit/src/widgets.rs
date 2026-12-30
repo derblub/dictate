@@ -80,7 +80,7 @@ pub fn announce(response: &Response) {
 }
 
 pub fn page_header(ui: &mut Ui, title: &str, intro: &str) {
-    heading(ui.label(text(title, Size::Title, fam_title(), th().text)), title, 0);
+    heading(ui.label(text(title, Size::Title, fam_title(), th().surface_text)), title, 0);
     ui.add_space(4.0);
     ui.add(egui::Label::new(secondary(intro)).wrap());
     ui.add_space(32.0);
@@ -509,7 +509,7 @@ fn button(ui: &mut Ui, label: &str, kind: Kind, enabled: bool) -> Response {
     let color = match kind {
         Kind::Primary if !enabled => th().disabled_button().1,
         Kind::Primary => th().on_accent,
-        Kind::Secondary => th().text,
+        Kind::Secondary => th().surface_text,
     };
     let px = 12.0;
     let rich: RichText = text(label, Size::Body, FontFamily::Proportional, color);

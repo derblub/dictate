@@ -71,6 +71,8 @@ pub struct Theme {
     pub field: Color32,
     /// Text (`on_surface`)
     pub text: Color32,
+    /// Headings and actions on the plain page need no adjustment for a field selection.
+    pub surface_text: Color32,
     /// Nebentext, Labels, Platzhalter (`on_surface_variant`)
     pub soft: Color32,
     /// Akzent (`primary`)
@@ -100,6 +102,7 @@ impl Theme {
         if !t.dark {
             // Derive each shared foreground once, including the translucent selection backgrounds.
             let over = |bg, alpha| blend(bg, t.accent, alpha);
+            t.surface_text = readable(t.text, &[t.surface]);
             t.text = readable(
                 t.text,
                 &[t.surface, t.sidebar, t.raised, t.field, over(t.sidebar, ROW_FILL), over(t.field, SELECTION_FILL), over(t.raised, SELECTION_FILL)],
@@ -121,6 +124,7 @@ impl Theme {
             raised: c(p.surface_container),
             field: c(p.surface_container_high),
             text: c(p.on_surface),
+            surface_text: c(p.on_surface),
             soft: c(p.on_surface_variant),
             accent: c(p.primary),
             accent_text: c(p.primary),
@@ -161,6 +165,7 @@ impl Theme {
     pub fn text_pairs(&self) -> Vec<(&'static str, Color32, Color32)> {
         let over = |bg: Color32, a: u8| blend(bg, self.accent, a);
         vec![
+            ("title on surface", self.surface_text, self.surface),
             ("text on surface", self.text, self.surface),
             ("text on sidebar", self.text, self.sidebar),
             ("text on raised", self.text, self.raised),
@@ -586,6 +591,8 @@ mod tests {
         assert!(contrast(before.soft, before.surface) < 4.5);
         assert!(contrast(before.text, before.field) < 4.5);
         assert!(contrast(before.chip_text, blend(before.surface, before.accent, CHIP_FILL)) < 4.5);
+        assert!(contrast(before.surface_text, before.surface) >= 4.5);
+        assert_eq!(after.surface_text, before.surface_text);
         assert_eq!(after.accent, before.accent);
         assert_eq!(after.button_hover, before.button_hover);
         assert_eq!(after.field, before.field);
