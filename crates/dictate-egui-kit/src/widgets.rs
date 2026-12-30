@@ -183,9 +183,9 @@ fn error_scope<R>(ui: &mut Ui, error: bool, add: impl FnOnce(&mut Ui) -> R) -> R
         if error {
             let w = &mut ui.style_mut().visuals.widgets;
             for s in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
-                s.bg_stroke = Stroke::new(1.0, th().error);
+                s.bg_stroke = Stroke::new(1.0, th().error_stroke);
             }
-            ui.style_mut().visuals.selection.stroke = Stroke::new(1.0, th().error);
+            ui.style_mut().visuals.selection.stroke = Stroke::new(1.0, th().error_stroke);
         }
         add(ui)
     });
@@ -335,7 +335,7 @@ pub fn status_chip(ui: &mut Ui, label: &str) {
 }
 
 fn draw_chip(ui: &mut Ui, label: &str, selected: bool, interactive: bool) -> Response {
-    let color = if selected { th().accent } else { th().soft };
+    let color = if selected { th().chip_text } else { th().soft };
     let galley = egui::WidgetText::from(text(label, Size::Body, FontFamily::Proportional, color)).into_galley(
         ui,
         Some(egui::TextWrapMode::Extend),
@@ -507,7 +507,7 @@ fn button(ui: &mut Ui, label: &str, kind: Kind, enabled: bool) -> Response {
         Kind::Primary => {
             p.rect_filled(rect, CONTROL, if enabled { th().accent } else { th().disabled_button().0 });
             if enabled && resp.hovered() {
-                p.rect_filled(rect, CONTROL, with_alpha(th().on_accent, STATE_LAYER));
+                p.rect_filled(rect, CONTROL, with_alpha(th().button_hover, STATE_LAYER));
             }
         }
         Kind::Secondary => {

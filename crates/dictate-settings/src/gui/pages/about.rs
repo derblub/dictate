@@ -74,8 +74,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 fn link(ui: &mut Ui, label: &str) -> bool {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        let a = ui.add(egui::Link::new(text(label, Size::Body, FontFamily::Proportional, th().accent)));
-        let b = ui.add(egui::Link::new(text("\u{2197}\u{FE0E}", Size::Body, FontFamily::Monospace, th().accent)));
+        let a = ui.add(egui::Link::new(text(label, Size::Body, FontFamily::Proportional, th().accent_text)));
+        let b = ui.add(egui::Link::new(text("\u{2197}\u{FE0E}", Size::Body, FontFamily::Monospace, th().accent_text)));
         a.clicked() || b.clicked()
     })
     .inner

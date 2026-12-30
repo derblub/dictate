@@ -1157,7 +1157,7 @@ impl App {
                     // next to the first line
                     ui.vertical(|ui| {
                         ui.add_space(6.0);
-                        pixel(ui, 8.0, th().error);
+                        pixel(ui, 8.0, th().error_stroke);
                     });
                     messages(ui, why.clone(), |ui| {
                         let text = ui.add(egui::Label::new(body(why)).wrap());
@@ -2067,7 +2067,7 @@ mod tests {
                 _ => None,
             };
             let red = |s: &egui::Shape| match s {
-                egui::Shape::Rect(r) if r.stroke.color == th().error => Some(r.rect),
+                egui::Shape::Rect(r) if r.stroke.color == th().error_stroke => Some(r.rect),
                 _ => None,
             };
             let seen = on_the_page(&app, &shapes, if framed { &red } else { &message });
