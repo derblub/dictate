@@ -296,23 +296,66 @@ pub fn chips(ui: &mut Ui, val: &mut String, options: &[(&str, String)]) -> bool 
 }
 
 /// Slider: Spur 8 px rund in Linienfarbe, Füllung Akzent, Daumen 24 px rund. Gibt `true` bei Änderung.
-pub fn slider(ui: &mut Ui, val: &mut f64, (min, max): (f64, f64), step: f64, width: f32) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click_and_drag());
+pub fn slider(ui: &mut Ui, label: &str, val: &mut f64, (min, max): (f64, f64), step: f64, width: f32) -> bool {
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click_and_drag());
+    use egui::accesskit::{Action, ActionData};
+    use egui::Key;
+    let focused = resp.has_focus();
+    if focused {
+        ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() }));
+    }
+    let requested = ui.input(|input| {
+        let direct = input
+            .accesskit_action_requests(resp.id, Action::SetValue)
+            .filter_map(|r| match r.data {
+                Some(ActionData::NumericValue(v)) if v.is_finite() => Some(v),
+                _ => None,
+            })
+            .last();
+        let key = |k| if focused { input.num_presses(k) } else { 0 };
+        let up = key(Key::ArrowRight) + key(Key::ArrowUp) + input.num_accesskit_action_requests(resp.id, Action::Increment);
+        let down = key(Key::ArrowLeft) + key(Key::ArrowDown) + input.num_accesskit_action_requests(resp.id, Action::Decrement);
+        direct.or_else(|| {
+            if key(Key::Home) > 0 {
+                Some(min)
+            } else if key(Key::End) > 0 {
+                Some(max)
+            } else {
+                (up != down).then_some(*val + (up as f64 - down as f64) * step)
+            }
+        })
+    });
+    let pointer = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()).map(|pos| {
+        let t = ((pos.x - rect.left() - 12.0) / (rect.width() - 24.0)).clamp(0.0, 1.0) as f64;
+        min + t * (max - min)
+    });
     let mut changed = false;
-    if resp.dragged() || resp.clicked() {
-        if let Some(pos) = resp.interact_pointer_pos() {
-            let t = ((pos.x - rect.left() - 12.0) / (rect.width() - 24.0)).clamp(0.0, 1.0) as f64;
-            let mut v = min + t * (max - min);
-            if step > 0.0 {
-                v = (v / step).round() * step;
-            }
-            let v = v.clamp(min, max);
-            if (v - *val).abs() > f64::EPSILON {
-                *val = v;
-                changed = true;
-            }
+    if let Some(v) = pointer.or(requested).filter(|_| resp.enabled()) {
+        let v = if step > 0.0 { (v / step).round() * step } else { v };
+        let v = v.clamp(min, max);
+        if (v - *val).abs() > f64::EPSILON {
+            *val = v;
+            changed = true;
         }
     }
+    if changed {
+        resp.mark_changed();
+    }
+    resp.widget_info(|| egui::WidgetInfo::slider(resp.enabled(), *val, label));
+    ui.ctx().accesskit_node_builder(resp.id, |node| {
+        node.set_min_numeric_value(min);
+        node.set_max_numeric_value(max);
+        node.set_numeric_value_step(step);
+        if resp.enabled() {
+            node.add_action(Action::SetValue);
+            if *val < max {
+                node.add_action(Action::Increment);
+            }
+            if *val > min {
+                node.add_action(Action::Decrement);
+            }
+        }
+    });
     let t = ((*val - min) / (max - min)).clamp(0.0, 1.0) as f32;
     let cx = rect.left() + 12.0 + t * (rect.width() - 24.0);
     let rail = Rect::from_center_size(rect.center(), vec2(rect.width(), 8.0));
@@ -609,6 +652,52 @@ mod tests {
         let key = format!(" {name}=\"");
         let i = el.find(&key)? + key.len();
         Some(&el[i..i + el[i..].find('"')?])
+    }
+
+    #[test]
+    fn opacity_accepts_keys_and_screen_reader_actions_and_releases_tab() {
+        use egui::{
+            accesskit::{Action, ActionData, ActionRequest, Role, TreeId},
+            Event, Key,
+        };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut value = 0.5;
+        let mut frame = |event: Option<Event>| {
+            let input = egui::RawInput { focused: true, events: event.into_iter().collect(), ..Default::default() };
+            let output = ctx.run_ui(input, |ui| {
+                slider(ui, "Opacity", &mut value, (0.0, 1.0), 0.05, 320.0);
+                let _ = ui.button("Next");
+            });
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let (id, node) = tree.nodes.into_iter().find(|(_, n)| n.role() == Role::Slider).unwrap();
+            assert_eq!(node.label(), Some("Opacity"));
+            assert_eq!(node.numeric_value_step(), Some(0.05));
+            assert_eq!(node.numeric_value(), Some(value));
+            (id, tree.focus == id, (value * 100.0).round() as i32)
+        };
+        let key = |key| Some(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
+        let (id, _, _) = frame(None);
+        let set = |v| {
+            Some(Event::AccessKitActionRequest(ActionRequest {
+                action: Action::SetValue,
+                target_tree: TreeId::ROOT,
+                target_node: id,
+                data: Some(ActionData::NumericValue(v)),
+            }))
+        };
+        frame(key(Key::Tab));
+        assert_eq!(frame(None), (id, true, 50));
+        assert_eq!(frame(key(Key::ArrowRight)), (id, true, 55));
+        assert_eq!(frame(key(Key::ArrowDown)), (id, true, 50));
+        assert_eq!(frame(key(Key::End)), (id, true, 100));
+        assert_eq!(frame(key(Key::ArrowUp)), (id, true, 100));
+        assert_eq!(frame(key(Key::Home)), (id, true, 0));
+        assert_eq!(frame(key(Key::Tab)), (id, false, 0));
+        assert_eq!(frame(key(Key::ArrowLeft)).2, 0);
+        assert_eq!(frame(set(0.57)).2, 55);
+        assert_eq!(frame(set(f64::NAN)).2, 55);
+        assert_eq!(frame(set(2.0)).2, 100);
     }
 
     #[test]
