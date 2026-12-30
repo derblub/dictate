@@ -22,7 +22,7 @@ private_bridge() {
 nested_wait 5 private_bridge || { echo "FAIL  no private AT-SPI bus"; exit 1; }
 gui_start -- "$1" --page general || exit 1
 check_page() {
-    python3 - "$1" "$2" <<'PY' || exit 1
+    python3 - "$1" "$2" "${3:-}" <<'PY' || exit 1
 import sys
 import gi
 gi.require_version("Atspi", "2.0")
@@ -35,18 +35,29 @@ def walk(node):
         if child is not None:
             yield from walk(child)
 
-page, field = sys.argv[1:]
+page, field, value = sys.argv[1:]
 nodes = list(walk(Atspi.get_desktop(0)))
 tabs = [n for n in nodes if n.get_role() == Atspi.Role.PAGE_TAB]
 selected = [n for n in tabs if n.get_state_set().contains(Atspi.StateType.SELECTED)]
 if len(tabs) != 12 or len(selected) != 1 or selected[0].get_name() != page:
     raise SystemExit("FAIL  page selection in AT-SPI")
-if not any(n.get_role() == Atspi.Role.COMBO_BOX and n.get_name() == field for n in nodes):
+combo = next((n for n in nodes if n.get_role() == Atspi.Role.COMBO_BOX and n.get_name() == field), None)
+if combo is None:
     raise SystemExit("FAIL  missing named setting in AT-SPI")
+if value and not combo.get_description().startswith("Selected: " + value):
+    raise SystemExit("FAIL  closed setting does not describe the selected choice")
 print("PASS  named setting and selected tab on", page)
 PY
 }
-check_page General "Spoken language"
+check_page General "Spoken language" German
+for _ in {1..13}; do gkey tab; done
+gkey space
+gkey tab
+gkey tab
+gkey space
+check_page General "Spoken language" English
+gui_stop
+gui_start -- "$1" --page general || exit 1
 gkey tab
 gkey tab
 gkey space

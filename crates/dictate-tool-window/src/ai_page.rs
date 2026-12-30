@@ -27,7 +27,9 @@
 //! The AI page that the settings windows of the tools share (decision D6), and the model of the tool itself.
 
 use crate::form::default_prompt;
-use crate::parts::{at, guard_note, hint, model_field, model_notes, note, problem, shown_model, ModelList, Models, AI_OFF, WIDE};
+use crate::parts::{
+    at, display_message, guard_note, hint, model_field, model_notes, note, private_value, problem, shown_model, ModelList, Models, AI_OFF, WIDE,
+};
 use crate::window::{Requests, State};
 use dictate_ai_config::{ai_preset, contains_key, hides_key, is_key_path, shown_mode, AI_PRESETS};
 use dictate_egui_kit::{layout_log, theme::*, widgets::*};
@@ -85,7 +87,8 @@ fn server(s: &mut State, ui: &mut Ui, ask: &mut Requests) {
                     ui.close();
                 }
             });
-            combo_state(&r, selected_custom || chosen.is_some());
+            let selected = chosen.and_then(ai_preset).map_or(name, |p| p.name);
+            combo_state(&r, selected_custom || chosen.is_some(), Some(selected));
             note(ui, "ai.preset", &r.response);
         });
     });
@@ -101,8 +104,8 @@ fn server(s: &mut State, ui: &mut Ui, ask: &mut Requests) {
     ui.add_enabled_ui(custom, |ui| {
         let what =
             if custom { "Base URL including the version, e.g. https://api.openai.com/v1" } else { "Comes from the provider. Choose Custom to change it." };
-        field(ui, "Endpoint", Some(what), s.err("ai.endpoint").as_deref(), |ui, e| {
-            let r = at(ui, "ai.endpoint", |ui| mono_edit_hint(ui, &mut s.form.endpoint, &base, e, WIDE));
+        field(ui, "Endpoint", Some(what), s.err("ai.endpoint").as_deref().map(display_message), |ui, e| {
+            let r = at(ui, "ai.endpoint", |ui| secret_edit_hint(ui, &mut s.form.endpoint, display_message(&base), private_value, e, WIDE));
             note(ui, "ai.endpoint", &r);
         });
     });
@@ -140,7 +143,7 @@ fn server(s: &mut State, ui: &mut Ui, ask: &mut Requests) {
         model_field(ui, "ai.model", &mut s.form.model, &placeholder, e, ModelList { models: &s.models, refresh: true, ask: &mut ask.models });
         // also what "Refresh" led to
         match &s.models {
-            Models::Failed(m) => hint(ui, &format!("Model list unavailable: {m}")),
+            Models::Failed(m) => hint(ui, &format!("Model list unavailable: {}", display_message(m))),
             Models::AiOff => hint(ui, AI_OFF),
             _ => {}
         }
@@ -264,10 +267,11 @@ fn modes(s: &mut State, ui: &mut Ui, ask: &mut Requests) {
                 if let Some(d) = builtin {
                     ui.label(small(if d == m.prompt { "Built-in" } else { "Built-in, changed" }));
                 }
-                let r = link_button(ui, if open { "Hide prompt" } else { "Show prompt" });
+                let action = if open { "Hide prompt" } else { "Show prompt" };
+                let r = link_button(ui, action).accessible_name(format!("{action} for mode {}", i + 1));
                 layout_log::note(ui, || format!("mode.{i}.open"), &r);
                 open ^= r.clicked();
-                let r = link_button(ui, "Remove");
+                let r = link_button(ui, "Remove").accessible_name(format!("Remove mode {}", i + 1));
                 layout_log::note(ui, || format!("mode.{i}.remove"), &r);
                 if r.clicked() {
                     remove = Some(i);
@@ -275,7 +279,8 @@ fn modes(s: &mut State, ui: &mut Ui, ask: &mut Requests) {
             });
             ui.data_mut(|d| d.insert_temp(id, open));
             if open {
-                let r = at(ui, ("prompt", m.row), |ui| text_area(ui, &mut m.prompt, 2, e_prompt.is_some(), WIDE));
+                let r = at(ui, ("prompt", m.row), |ui| text_area(ui, &mut m.prompt, 2, e_prompt.is_some(), WIDE))
+                    .accessible_name(format!("Prompt for mode {}", i + 1));
                 layout_log::note(ui, || format!("mode.{i}.prompt"), &r);
             }
             if let Some(e) = &e_prompt {
@@ -340,7 +345,7 @@ fn test(s: &mut State, ui: &mut Ui, ask: &mut Requests) {
     let r = ui.add(egui::Label::new(if on { small(test_goes_to(s)) } else { text(TEST_IS_OFF, Size::Small, FontFamily::Proportional, th().text) }).wrap());
     note(ui, if on { "test.on" } else { "test.off" }, &r);
     ui.add_space(8.0);
-    let r = at(ui, "test.input", |ui| text_area(ui, &mut s.test.input, 2, false, WIDE));
+    let r = at(ui, "test.input", |ui| text_area(ui, &mut s.test.input, 2, false, WIDE)).accessible_name("AI test input");
     note(ui, "test.input", &r);
     let ready = on && !s.test.busy && !s.test.input.trim().is_empty();
     ui.horizontal(|ui| {
@@ -353,8 +358,8 @@ fn test(s: &mut State, ui: &mut Ui, ask: &mut Requests) {
     });
     ui.add_space(8.0);
     match &s.test.output {
-        Some(Ok(t)) => drop(ui.add(egui::Label::new(body(t)).wrap())),
-        Some(Err(e)) => problem(ui, e),
+        Some(Ok(t)) => drop(ui.add(egui::Label::new(body(display_message(t))).wrap())),
+        Some(Err(e)) => problem(ui, display_message(e)),
         None => {}
     }
 }

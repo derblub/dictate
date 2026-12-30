@@ -1429,6 +1429,7 @@ dependencies = [
  "dictate-config",
  "dictate-config-files",
  "dictate-egui-kit",
+ "dictate-guard",
  "dictate-socket",
  "dirs",
  "eframe",

@@ -342,6 +342,111 @@ impl Window {
     }
 }
 
+#[test]
+fn mode_controls_and_test_input_have_distinct_names() {
+    let (_dir, mut s) = state("mode-names", CLOUD);
+    for mode in &mut s.form.modes {
+        mode.prompt.clear();
+    }
+    let w = Window::open(&mut s);
+    assert!(s.form.modes.len() >= 2);
+    for number in 1..=s.form.modes.len() {
+        assert!(w.frame.contains(&format!("Remove mode {number}")));
+        assert!(w.frame.contains(&format!("Prompt for mode {number}")));
+    }
+    assert!(w.frame.contains("AI test input"));
+}
+
+#[test]
+fn both_tabs_reflect_a_click_in_the_same_frame() {
+    let ctx = egui::Context::default();
+    let _theme = theme::Live::start(&ctx);
+    ctx.enable_accesskit();
+    let mut tab = Tab::Ai;
+    let mut frame = |events| {
+        let out = ctx.run_ui(egui::RawInput { events, focused: true, ..Default::default() }, |ui| tabs(ui, "Settings", &mut tab));
+        out.platform_output.accesskit_update.unwrap()
+    };
+    let tree = frame(vec![]);
+    let rect = tree.nodes.iter().find(|(_, n)| n.label() == Some("Settings")).unwrap().1.bounds().unwrap();
+    let pos = pos2((rect.x0 + 5.0) as f32, (rect.y0 + 5.0) as f32);
+    let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    frame(vec![egui::Event::PointerMoved(pos), button(true)]);
+    let tree = frame(vec![button(false)]);
+    assert_eq!(tab, Tab::Own);
+    for (name, selected) in [("Settings", true), ("AI", false)] {
+        let (_, node) = tree.nodes.iter().find(|(_, n)| n.label() == Some(name)).unwrap();
+        assert_eq!(node.is_selected(), Some(selected));
+    }
+}
+
+#[test]
+fn model_and_endpoint_keep_ordinary_values_readable() {
+    use crate::parts::{display_message, private_value};
+    for ordinary in [
+        "gpt-4o-mini",
+        "claude-sonnet-4-5-20250929",
+        "ollama/llama3.2:latest",
+        "Qwen/Qwen2.5-Coder-32B-Instruct",
+        "meta-llama/Meta-Llama-3-8B-Instruct",
+        "http://localhost:11434/v1",
+        "http://[::1]:8000",
+        "http://127.0.0.1:8080/v1?format=json",
+    ] {
+        assert!(!private_value(ordinary), "{ordinary}");
+        assert_eq!(display_message(ordinary), ordinary);
+    }
+    let generated = ["Az6yB2pQ", "wP9XmR7v", "K8dt3jU4", "zL1c5nFs"].concat();
+    for sample in
+        ["sk-PRIVATE", "https://user:example@localhost/v1", "http://localhost/?api_key=sample", "https://example.test/v1?foo=x&AccessToken=sample", &generated]
+    {
+        assert!(private_value(sample));
+        assert!(!display_message(&format!("Server response: {sample}")).contains(sample));
+    }
+}
+
+#[test]
+fn conditional_editors_update_their_role_on_the_paste_frame() {
+    use crate::parts::private_value;
+    use egui::{Event, Role, TextStyle};
+    for (style, sample) in [(TextStyle::Body, "sk-PRIVATE"), (TextStyle::Monospace, "http://localhost/?key=PRIVATE")] {
+        let ctx = egui::Context::default();
+        let _theme = theme::Live::start(&ctx);
+        ctx.enable_accesskit();
+        let mut value = String::new();
+        let mut frame = |events| {
+            let input = egui::RawInput { events, focused: true, ..Default::default() };
+            let out = ctx.run_ui(input, |ui| {
+                conditional_edit(ui, &mut value, "", private_value, false, 300.0, style.clone()).request_focus();
+            });
+            let output = &out.platform_output;
+            assert!(!format!("{:?}{:?}{:?}", output.events, output.commands, output.accesskit_update).contains("PRIVATE"));
+            let tree = out.platform_output.accesskit_update.unwrap();
+            tree.nodes.iter().find(|(id, _)| *id == tree.focus).map(|(_, node)| node.role())
+        };
+        frame(vec![]);
+        assert_eq!(frame(vec![]), Some(Role::TextInput));
+        assert_eq!(frame(vec![Event::Paste(sample.into())]), Some(Role::PasswordInput));
+        assert_eq!(frame(vec![]), Some(Role::PasswordInput));
+        assert!(value == sample);
+    }
+}
+
+#[test]
+fn provider_feedback_and_address_hints_use_the_same_display_rules() {
+    let (_dir, mut s) = state("provider-display", CLOUD);
+    s.form.preset = "custom".into();
+    s.form.provider = "openai".into();
+    s.form.endpoint = "https://user:PRIVATE@localhost/v1".into();
+    s.form.model = "sk-PRIVATE".into();
+    s.models = Models::Failed("Reply for sk-PRIVATE".into());
+    s.test.output = Some(Err("Reply for https://localhost/?token=PRIVATE".into()));
+    assert!(!s.form.summary(&Unit::Server).contains("PRIVATE"));
+    let w = Window::open(&mut s);
+    assert!(!w.frame.contains("PRIVATE"));
+    assert!(w.frame.contains("PasswordInput"));
+}
+
 fn key(key: egui::Key) -> egui::Event {
     egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }
 }

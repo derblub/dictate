@@ -350,7 +350,7 @@ impl Form {
                 let key = if self.key_hidden || !is_key_path(&self.api_key_file) { "not a path".into() } else { or(&self.api_key_file, "none") };
                 let name = ai_preset(&self.preset).map_or("Custom", |p| p.name);
                 let address = cfg.resolved().1;
-                let address = address.split(['?', '#']).next().unwrap_or_default();
+                let address = crate::parts::display_message(address.split(['?', '#']).next().unwrap_or_default());
                 format!("{name}, {address}, model {}, key file {key}", shown_model(cfg.effective_model(), "not set"))
             }
             Unit::Timeout => format!("{} ms", self.timeout_ms),

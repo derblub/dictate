@@ -151,7 +151,11 @@ pub fn field<R>(ui: &mut Ui, label: &str, hint: Option<&str>, err: Option<&str>,
                     node.set_invalid(egui::accesskit::Invalid::True);
                 }
                 if let Some(description) = error.or(hint) {
-                    node.set_description(description);
+                    if let Some(selected) = node.description() {
+                        node.set_description(format!("{selected} {description}"));
+                    } else {
+                        node.set_description(description);
+                    }
                 }
             });
         }
@@ -231,6 +235,11 @@ fn mono_field<'t>(val: &'t mut String, hint: &str, width: f32) -> egui::TextEdit
 /// judged here each time the field lays it out, which it does after every single change. A frame in which it was a secret at any
 /// moment gives nothing to the clipboard, to PRIMARY or to assistive programs, and leaves nothing to undo.
 pub fn secret_edit_hint(ui: &mut Ui, val: &mut String, hint: &str, hides: fn(&str) -> bool, error: bool, width: f32) -> Response {
+    conditional_edit(ui, val, hint, hides, error, width, TextStyle::Monospace)
+}
+
+/// Use the normal body font for model names and the address font for endpoints.
+pub fn conditional_edit(ui: &mut Ui, val: &mut String, hint: &str, hides: fn(&str) -> bool, error: bool, width: f32, style: TextStyle) -> Response {
     let before = hides(val);
     let mut secret = before;
     let sent = ui.output(|o| (o.commands.len(), o.events.len()));
@@ -239,21 +248,24 @@ pub fn secret_edit_hint(ui: &mut Ui, val: &mut String, hint: &str, hides: fn(&st
         secret |= hidden;
         let shown = if hidden { dots(content.as_str()) } else { content.as_str().to_owned() };
         // as the field does it without a layouter; the placeholder colour stands for the one of the field
-        let font = TextStyle::Monospace.resolve(ui.style());
+        let font = style.resolve(ui.style());
         let line_height = ui.fonts_mut(|f| f.row_height(&font)) + ui.spacing().extra_text_line_spacing;
         let mut job = egui::text::LayoutJob::simple_singleline(shown, font, Color32::PLACEHOLDER);
         job.keep_trailing_whitespace = true;
         job.sections.iter_mut().for_each(|s| s.format.line_height = Some(line_height));
         ui.fonts_mut(|f| f.layout_job(job))
     };
-    let mut out = error_scope(ui, error, |ui| mono_field(val, hint, width).password(before).layouter(&mut layouter).show(ui));
+    let mut out = error_scope(ui, error, |ui| mono_field(val, hint, width).font(style.clone()).password(before).layouter(&mut layouter).show(ui));
     field_control(&out.response, error);
     if secret || hides(val) {
         ui.output_mut(|o| {
             o.commands.truncate(sent.0);
             o.events.truncate(sent.1);
         });
-        ui.ctx().accesskit_node_builder(out.response.id, |node| node.set_value(if hides(val) { dots(val) } else { val.clone() }));
+        ui.ctx().accesskit_node_builder(out.response.id, |node| {
+            node.set_role(egui::Role::PasswordInput);
+            node.set_value(dots(val));
+        });
         out.state.clear_undoer();
     }
     out.response.response
@@ -290,13 +302,18 @@ pub fn number<N: Numeric, L: Numeric>(ui: &mut Ui, val: &mut N, (min, max): (L, 
 }
 
 /// Escape clears egui's focus before the menu closes. Return to the opener so the next Tab continues in the form.
-pub fn combo_state(menu: &egui::InnerResponse<Option<()>>, picked: bool) {
+pub fn combo_state(menu: &egui::InnerResponse<Option<()>>, picked: bool, selection: Option<&str>) {
     let r = &menu.response;
     if menu.inner.is_some() && (picked || r.ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
         r.request_focus();
     }
     let open = egui::ComboBox::is_open(&r.ctx, r.id);
-    r.ctx.accesskit_node_builder(r.id, |node| node.set_expanded(open));
+    r.ctx.accesskit_node_builder(r.id, |node| {
+        node.set_expanded(open);
+        if let Some(value) = selection {
+            node.set_description(format!("Selected: {value}."));
+        }
+    });
 }
 
 /// Dropdown mit Auswahl aus `(wert, anzeige)`.
@@ -308,7 +325,7 @@ pub fn combo(ui: &mut Ui, id: &str, val: &mut String, options: &[(String, String
     let mut changed = false;
     editor(ui, error, |ui| {
         ui.spacing_mut().button_padding = vec2(16.0, 10.0);
-        let menu = egui::ComboBox::from_id_salt(id).width(width).selected_text(body(current)).show_ui(ui, |ui| {
+        let menu = egui::ComboBox::from_id_salt(id).width(width).selected_text(body(&current)).show_ui(ui, |ui| {
             ui.spacing_mut().button_padding = vec2(12.0, 6.0);
             for (v, l) in options {
                 if ui.selectable_label(val == v, body(l.clone())).clicked() {
@@ -318,7 +335,8 @@ pub fn combo(ui: &mut Ui, id: &str, val: &mut String, options: &[(String, String
                 }
             }
         });
-        combo_state(&menu, changed);
+        let selected = if changed { options.iter().find(|(v, _)| v == val).map(|(_, l)| l.as_str()) } else { Some(current.as_str()) };
+        combo_state(&menu, changed, selected);
         menu.response
     });
     changed
@@ -860,6 +878,23 @@ mod tests {
         assert_eq!(node.label(), Some("Download example"));
         assert_eq!((node.min_numeric_value(), node.numeric_value(), node.max_numeric_value()), (Some(0.0), Some(43.0), Some(100.0)));
         assert_eq!(node.live(), None);
+    }
+
+    #[test]
+    fn closed_combo_describes_the_selection_and_the_field_hint() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let options: [(String, String); 2] = [("de".into(), "German".into()), ("en".into(), "English".into())];
+        for (code, name) in &options {
+            let mut selected: String = code.clone();
+            let out = ctx.run_ui(Default::default(), |ui| {
+                field(ui, "Language", Some("Hint"), None, |ui, error| combo(ui, "language", &mut selected, &options, 300.0, error));
+            });
+            let tree = out.platform_output.accesskit_update.unwrap();
+            let (_, node) = tree.nodes.iter().find(|(_, n)| n.role() == egui::Role::ComboBox).unwrap();
+            assert_eq!(node.description().unwrap(), format!("Selected: {name}. Hint"));
+            assert_eq!(node.is_expanded(), Some(false));
+        }
     }
 
     #[test]

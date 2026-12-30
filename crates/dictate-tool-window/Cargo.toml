@@ -19,6 +19,7 @@ testing = []
 dictate-ai-config = { path = "../dictate-ai-config" }
 # which file holds which key, and the locked writer
 dictate-config-files = { path = "../dictate-config-files" }
+dictate-guard = { path = "../dictate-guard" }
 dictate-egui-kit = { path = "../dictate-egui-kit" }
 # the client of `dictate-text.sock` and of the daemon, and the private directory of the lock file
 dictate-socket = { path = "../dictate-socket" }

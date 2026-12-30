@@ -444,6 +444,24 @@ pub struct App {
     reveal: Reveal,
 }
 
+fn tabs(ui: &mut Ui, own: &str, active: &mut Tab) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        tab_list(ui);
+        let responses = [(Tab::Own, own, "tab.own"), (Tab::Ai, "AI", "tab.ai")].map(|(tab, label, id)| {
+            let r = chip(ui, label, *active == tab);
+            note(ui, id, &r);
+            if r.clicked() {
+                *active = tab;
+            }
+            (tab, label, r)
+        });
+        for (tab, label, r) in responses {
+            tab_state(&r, label, *active == tab);
+        }
+    });
+}
+
 impl App {
     pub fn new(ctx: &egui::Context, tool: Tool, set: ConfigSet) -> App {
         let theme = theme::Live::start(ctx);
@@ -478,18 +496,7 @@ impl App {
         logo(ui, 16.0);
         ui.add_space(24.0);
         if let Some(own) = &self.state.own {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                tab_list(ui);
-                for (tab, label, id) in [(Tab::Own, own.label(), "tab.own"), (Tab::Ai, "AI", "tab.ai")] {
-                    let r = chip(ui, label, self.state.tab == tab);
-                    tab_state(&r, label, self.state.tab == tab);
-                    note(ui, id, &r);
-                    if r.clicked() {
-                        self.state.tab = tab;
-                    }
-                }
-            });
+            tabs(ui, own.label(), &mut self.state.tab);
             ui.add_space(24.0);
         }
         if let Some(m) = self.state.read_only() {
