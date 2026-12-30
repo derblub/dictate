@@ -1887,6 +1887,58 @@ mod tests {
     }
 
     #[test]
+    fn history_exposes_only_the_focused_entry_as_tab_scrolls() {
+        let (_dir, mut app) = small_window(Page::History);
+        app.ctx.enable_accesskit();
+        app.online = true;
+        app.edited.features.history = true;
+        app.history = (1..=12)
+            .map(|i| HistoryEntry {
+                id: i.to_string(),
+                ts: "2026-01-02T03:04".into(),
+                app: format!("Editor-{i:02}"),
+                text: format!("Example-{i:02}"),
+                raw: format!("Original-{i:02}"),
+            })
+            .collect();
+        let tree = |app: &mut App| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(820.0, 560.0))),
+                focused: true,
+                ..Default::default()
+            };
+            app.ctx.clone().run_ui(input, |ui| app.draw(ui)).platform_output.accesskit_update.unwrap()
+        };
+        settle(&mut app);
+        let first = format!("{:?}", tree(&mut app));
+        assert!(!first.contains("Example-") && !first.contains("Original-") && !first.contains("Editor-12"));
+        let mut read = Vec::new();
+        for _ in 0..80 {
+            frame(&mut app, vec![egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+            settle(&mut app);
+            let update = tree(&mut app);
+            let Some((_, focus)) = update.nodes.iter().find(|(id, _)| *id == update.focus) else { continue };
+            if !focus.label().is_some_and(|l| l.starts_with("History entry ")) {
+                continue;
+            }
+            let number = read.len() + 1;
+            assert!(focus.label().unwrap().ends_with(&format!("2026-01-02 03:04 Editor-{number:02}")));
+            assert_eq!(focus.description().unwrap(), format!("Example-{number:02}"));
+            let exposed = format!("{update:?}");
+            assert_eq!(exposed.matches("Example-").count(), 1);
+            assert!(!exposed.contains("Original-"));
+            read.push(number);
+            if number == app.history.len() {
+                app.history_show = "raw".into();
+                let raw = format!("{:?}", tree(&mut app));
+                assert!(raw.contains("Original-12") && !raw.contains("Example-") && !raw.contains("Editor-01"));
+                break;
+            }
+        }
+        assert_eq!(read.len(), app.history.len());
+    }
+
+    #[test]
     fn sidebar_reserves_space_for_wrapped_titles_and_status() {
         let (_dir, mut app) = small_window(Page::Commands);
         app.online = true;
