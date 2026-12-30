@@ -31,7 +31,7 @@ use egui::Ui;
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     page_header(ui, "Profiles", "Different rules for different apps. The first matching profile wins.");
-    feature_switch(ui, &mut app.edited.features.profiles, "Enabled", "Disabled");
+    feature_switch(ui, &mut app.edited.features.profiles, "Profiles");
 
     let n = app.edited.profiles.len();
     if app.profile_sel >= n {

@@ -34,7 +34,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     page_header(ui, "History", "What you dictated, kept on this computer only.");
     let e_max = app.err("history.max_entries");
     let e_days = app.err("history.retention_days");
-    feature_switch(ui, &mut app.edited.features.history, "Enabled", "Disabled");
+    feature_switch(ui, &mut app.edited.features.history, "History");
 
     if !app.edited.features.history {
         ui.add(egui::Label::new(secondary("History is off. Nothing is saved. Enable it and press Apply to keep new dictations; they stay on this computer for the days set below, in a file only you can read.")).wrap());
@@ -71,7 +71,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         // Suche: läuft im Daemon, der Suchbegriff wird nirgends gespeichert oder geloggt
         let mut search = false;
         ui.horizontal(|ui| {
-            let r = text_edit_hint(ui, &mut app.history_query, "Search what you dictated", false, 320.0);
+            let r = text_edit_hint(ui, &mut app.history_query, "Search what you dictated", false, 320.0).accessible_name("Search what you dictated");
             layout_log::note(ui, || "history.search".into(), &r);
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 search = true;
@@ -122,10 +122,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     ui.add(egui::Label::new(body(if raw { &e.raw } else { &e.text })).wrap());
                     ui.add_space(6.0);
                 });
-                if link_button(ui, "Copy").clicked() {
+                if link_button(ui, "Copy").accessible_name(format!("Copy history entry {}", i + 1)).clicked() {
                     copy = Some(if raw { e.raw.clone() } else { e.text.clone() });
                 }
-                let d = link_button(ui, "Delete");
+                let d = link_button(ui, "Delete").accessible_name(format!("Delete history entry {}", i + 1));
                 layout_log::note(ui, || format!("history.delete[{i}]"), &d);
                 if d.clicked() && !e.id.is_empty() {
                     delete = Some(e.id.clone());
@@ -145,6 +145,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 fn history_error(app: &App, ui: &mut Ui) {
     if let Some(m) = &app.history_error {
         let r = ui.add(egui::Label::new(text(m, Size::Small, egui::FontFamily::Proportional, th().error)).wrap());
+        announce(&r);
         layout_log::note(ui, || "history.error".into(), &r);
         ui.add_space(8.0);
     }

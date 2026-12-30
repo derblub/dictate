@@ -99,7 +99,7 @@ impl Own for Actions {
             "Text actions",
             "Explain, translate or rephrase selected text with the AI server. Select text anywhere, press Mod+I and pick an action.",
         );
-        feature_switch(ui, &mut enabled, "Enabled", "Disabled");
+        feature_switch(ui, &mut enabled, "Text actions");
         group(ui, "Server", |ui| server(ui, page, &mut a));
         group(ui, "Privacy", |ui| privacy(ui, page, &mut a));
         group(ui, "Answers", |ui| answers(ui, page, &mut a, &self.spoken));

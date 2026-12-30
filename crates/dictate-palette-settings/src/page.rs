@@ -97,7 +97,7 @@ impl Own for Palette {
     fn show(&mut self, ui: &mut Ui, page: &mut Page) {
         let Ok(mut p) = settings(page.values) else { return };
         page_header(ui, "Palette", "One input line for windows and workspaces, apps and projects, web searches and questions. Mod+Alt+Space opens it.");
-        feature_switch(ui, &mut p.enabled, "Enabled", "Disabled");
+        feature_switch(ui, &mut p.enabled, "Palette");
         if p.enabled {
             group(ui, "AI", |ui| self.ai(ui, page, &mut p));
             group(ui, "Projects", |ui| projects(ui, page, &mut p));

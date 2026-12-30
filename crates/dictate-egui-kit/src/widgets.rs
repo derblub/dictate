@@ -117,6 +117,7 @@ fn field_controls() -> egui::Id {
 fn field_control(response: &Response, error: bool) {
     if error {
         crate::reveal::refused_control(response);
+        response.ctx.accesskit_node_builder(response.id, |node| node.set_invalid(egui::accesskit::Invalid::True));
     }
     if response.ctx.has_accesskit_node(response.id) {
         response.ctx.data_mut(|d| {
@@ -142,9 +143,11 @@ pub fn field<R>(ui: &mut Ui, label: &str, hint: Option<&str>, err: Option<&str>,
             let error = err.filter(|_| single || bad);
             ui.ctx().accesskit_node_builder(id, |node| {
                 // A placeholder or a unit like "ms" must not override the field name.
-                node.clear_label();
-                node.set_labelled_by(vec![top.id.accesskit_id()]);
-                if error.is_some() || bad {
+                if single || node.label().is_none() {
+                    node.clear_label();
+                    node.set_labelled_by(vec![top.id.accesskit_id()]);
+                }
+                if error.is_some() && !bad {
                     node.set_invalid(egui::accesskit::Invalid::True);
                 }
                 if let Some(description) = error.or(hint) {
@@ -644,8 +647,15 @@ pub fn string_list_flagged(
         ui.horizontal(|ui| {
             let err = bad(i);
             let r = if mono { mono_edit(ui, item, err, width) } else { text_edit(ui, item, err, width) };
-            changed |= r.changed();
-            if link_button(ui, remove_label).clicked() {
+            let item_label = match add_label {
+                "Add term" => "Term",
+                "Add phrase" => "Phrase",
+                "Add app_id" => "Application ID",
+                _ => "Entry",
+            };
+            let name = format!("{item_label} {}", i + 1);
+            changed |= r.accessible_name(&name).changed();
+            if link_button(ui, remove_label).accessible_name(format!("{remove_label} {}", name.to_lowercase())).clicked() {
                 remove = Some(i);
             }
         });
@@ -664,9 +674,9 @@ pub fn string_list_flagged(
 }
 
 /// Kopfzeile einer Seite mit Ein/Aus-Chip rechts neben dem Text.
-pub fn feature_switch(ui: &mut Ui, val: &mut bool, on: &str, off: &str) {
+pub fn feature_switch(ui: &mut Ui, val: &mut bool, name: &str) {
     ui.horizontal(|ui| {
-        let r = toggle_chip(ui, val, on, off);
+        let r = toggle_chip(ui, val, "Enabled", "Disabled").accessible_name(name);
         crate::layout_log::note(ui, || "feature_switch".into(), &r);
     });
     ui.add_space(24.0);
@@ -809,6 +819,24 @@ mod tests {
         assert_eq!(frame(Some("Duplicate")), alert);
         assert!(frame(None).is_empty());
         assert_eq!(typed, "kept");
+    }
+
+    #[test]
+    fn repeated_controls_are_named_without_using_typed_content() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut terms = vec!["first".to_string(), "second".to_string()];
+        let mut active = false;
+        let output = ctx.run_ui(Default::default(), |ui| {
+            feature_switch(ui, &mut active, "Vocabulary");
+            string_list_marked(ui, &mut terms, "Add term", "Remove", false, 360.0, Some(1));
+        });
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let named = |name| &tree.nodes.iter().find(|(_, n)| n.label() == Some(name)).unwrap().1;
+        assert_eq!(named("Vocabulary").role(), egui::Role::Switch);
+        assert_eq!(named("Term 1").role(), egui::Role::TextInput);
+        assert_eq!(named("Term 2").invalid(), Some(egui::accesskit::Invalid::True));
+        assert_eq!(named("Remove term 2").role(), egui::Role::Button);
     }
 
     #[test]
