@@ -156,7 +156,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         });
         field(ui, "Opacity", Some("Only for a see-through background."), errs[3].as_deref(), |ui, _| {
             ui.horizontal(|ui| {
-                slider(ui, &mut o.opacity, limits::OVERLAY_OPACITY, 0.05, 320.0);
+                slider(ui, "Opacity", &mut o.opacity, limits::OVERLAY_OPACITY, 0.05, 320.0);
                 ui.label(mono(format!("{:.2}", o.opacity)));
             });
         });

@@ -40,7 +40,7 @@ serde_json = "1"
 libc = "0.2"
 dirs = "7"
 # Without `default_fonts` (U2, PLAN-lizenz.md): the window loads its fonts from the system (dictate-egui-kit)
-eframe = { version = "0.38", default-features = false, features = ["glow", "wayland", "clipboard"] }
+eframe = { version = "0.38", default-features = false, features = ["glow", "wayland", "clipboard", "accesskit"] }
 egui = { version = "0.38", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png"] }
 

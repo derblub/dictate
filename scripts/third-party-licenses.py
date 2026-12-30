@@ -39,6 +39,10 @@ EXTRA_FEATURES = "onnx"
 # SOURCES.md). Ändert sich eine Version, schlägt das Skript fehl, bis der Ordner zur neuen Version passt.
 UPSTREAM = {
     ("accesskit", "0.25.2"): "accesskit-0.25.2",
+    ("accesskit_atspi_common", "0.21.2"): "accesskit-0.25.2",
+    ("accesskit_consumer", "0.39.3"): "accesskit-0.25.2",
+    ("accesskit_unix", "0.24.2"): "accesskit-0.25.2",
+    ("accesskit_winit", "0.34.3"): "accesskit-0.25.2",
     ("ecolor", "0.38.0"): "egui-0.38.0",
     ("eframe", "0.38.0"): "egui-0.38.0",
     ("egui", "0.38.0"): "egui-0.38.0",

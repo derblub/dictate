@@ -99,7 +99,7 @@ impl Own for Actions {
             "Text actions",
             "Explain, translate or rephrase selected text with the AI server. Select text anywhere, press Mod+I and pick an action.",
         );
-        feature_switch(ui, &mut enabled, "Enabled", "Disabled");
+        feature_switch(ui, &mut enabled, "Text actions");
         group(ui, "Server", |ui| server(ui, page, &mut a));
         group(ui, "Privacy", |ui| privacy(ui, page, &mut a));
         group(ui, "Answers", |ui| answers(ui, page, &mut a, &self.spoken));
@@ -205,7 +205,7 @@ fn prompts(ui: &mut Ui, page: &Page, a: &mut ActionsCfg) {
         hairline(ui);
         ui.add_space(12.0);
         ui.horizontal_wrapped(|ui| {
-            ui.label(text(b.key.to_string(), Size::Body, FontFamily::Monospace, th().accent));
+            ui.label(text(b.key.to_string(), Size::Body, FontFamily::Monospace, th().accent_text));
             ui.label(body(b.label));
             ui.label(small(match b.output {
                 Output::Answer => "Shows an answer",

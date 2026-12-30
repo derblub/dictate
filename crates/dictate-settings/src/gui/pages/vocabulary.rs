@@ -38,7 +38,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let (e_terms, bad_term) = (app.err_under("vocabulary.terms"), app.err_index("vocabulary.terms"));
     let e_replacements = app.err("vocabulary.replacements");
     let s = &mut app.edited;
-    feature_switch(ui, &mut s.features.vocabulary, "Enabled", "Disabled");
+    feature_switch(ui, &mut s.features.vocabulary, "Vocabulary");
     group(ui, "Terms", |ui| {
         ui.add(egui::Label::new(secondary(terms_hint)).wrap());
         ui.add_space(8.0);
@@ -57,10 +57,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         for (i, (from, to)) in s.vocabulary.replacements.iter_mut().enumerate() {
             ui.horizontal(|ui| {
                 let bad = duplicates.as_ref().is_some_and(|rows| from.trim().is_empty() || rows.contains(&i));
-                text_edit(ui, from, bad, width);
+                text_edit(ui, from, bad, width).accessible_name(format!("Original word {}", i + 1));
                 ui.label(secondary("becomes"));
-                text_edit(ui, to, false, width);
-                if link_button(ui, "Remove").clicked() {
+                text_edit(ui, to, false, width).accessible_name(format!("Replacement {}", i + 1));
+                if link_button(ui, "Remove").accessible_name(format!("Remove replacement {}", i + 1)).clicked() {
                     remove = Some(i);
                 }
             });

@@ -35,7 +35,7 @@ use egui::{FontFamily, Label, Ui};
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     page_header(ui, "AI", "Optional clean-up of dictated text by a language model, on this computer or in the cloud.");
-    feature_switch(ui, &mut app.edited.features.ai, "Enabled", "Disabled");
+    feature_switch(ui, &mut app.edited.features.ai, "AI");
 
     // Dictation refuses the switch while the settings behind it do not fit; their fields are in the other window
     let errors = app.ai_errors();

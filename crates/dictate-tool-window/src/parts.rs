@@ -48,13 +48,53 @@ pub fn problem(ui: &mut Ui, msg: &str) {
     field_error(ui, msg);
 }
 
+/// Keep ordinary names and local server addresses readable as they are edited.
+pub(crate) fn private_value(value: &str) -> bool {
+    let value = value.trim();
+    let authority = value.split_once("://").map_or(value, |(_, rest)| rest).split(['/', '?', '#']).next().unwrap_or_default();
+    if (value.contains("://") || authority.contains(':')) && authority.contains('@') || is_key_model(value) {
+        return true;
+    }
+    value
+        .split(['/', '?', '&', '#', ';', ':', '='])
+        .any(|part| ["hf_", "xai-", "sk-", "gsk_", "AIza", "AQ."].iter().any(|prefix| part.starts_with(prefix)) || dictate_guard::secrets::random_token(part))
+        || value.split(['?', '&', '#', ';']).skip(1).any(|param| {
+            let Some((name, _)) = param.split_once('=') else { return false };
+            let name = name.to_ascii_lowercase().replace(['-', '_'], "");
+            matches!(
+                name.as_str(),
+                "key"
+                    | "apikey"
+                    | "xapikey"
+                    | "token"
+                    | "accesstoken"
+                    | "authtoken"
+                    | "auth"
+                    | "authorization"
+                    | "password"
+                    | "secret"
+                    | "clientsecret"
+                    | "sig"
+                    | "signature"
+            )
+        })
+}
+
+pub(crate) fn display_message(message: &str) -> &str {
+    if message.split_whitespace().any(|word| private_value(word.trim_matches(['"', '\'', '(', ')', ',', '.']))) {
+        "••••"
+    } else {
+        message
+    }
+}
+
 /// What stands under the field of a model: the error after a refused save (`refused`), or else a warning. What the name in the field
 /// deserves now comes first, because the user may have typed another one since. The messages begin with "is not a Claude model", as
 /// behind the name of a field, and become whole sentences here.
 pub fn model_notes(cfg: &AiCfg, model: &str, refused: Option<String>) -> (Option<String>, Option<String>) {
     let now = cfg.check_model(model).unwrap_or_else(Some);
     let (error, warning) = if refused.is_some() { (now.or(refused), None) } else { (None, now) };
-    let sentence = |m: String| format!("This {m}{}", if m.ends_with('.') { "" } else { "." });
+    let sentence = |m: String| format!("This {}{}", display_message(&m), if m.ends_with('.') { "" } else { "." });
     (error.map(sentence), warning.map(sentence))
 }
 
@@ -67,7 +107,7 @@ pub fn hint(ui: &mut Ui, msg: &str) {
 pub fn shown_model<'a>(model: &'a str, empty: &'a str) -> &'a str {
     match model.trim() {
         "" => empty,
-        m if is_key_model(m) => "not shown, it looks like an API key",
+        m if private_value(m) => "not shown, it looks like an API key",
         m => m,
     }
 }
@@ -102,7 +142,7 @@ pub fn model_field(ui: &mut Ui, id: &str, model: &mut String, empty: &str, error
         // a list does not wrap by itself and would make the page wider than a narrow window
         let stacked = ui.available_width() < 280.0 + 200.0 + 40.0;
         ui.horizontal_wrapped(|ui| {
-            let r = text_edit_hint(ui, model, empty, error, 280.0);
+            let r = conditional_edit(ui, model, display_message(empty), private_value, error, 280.0, egui::TextStyle::Body);
             note(ui, id, &r);
             if stacked {
                 ui.end_row();
@@ -140,12 +180,13 @@ fn model_list(ui: &mut Ui, id: &str, list: &Models, ask: &mut bool) -> Option<St
                     }
                     Models::NotAsked | Models::Loading => {}
                     Models::AiOff => say(AI_OFF),
-                    Models::Failed(m) => say(&format!("Model list unavailable: {m}")),
+                    Models::Failed(m) => say(&format!("Model list unavailable: {}", display_message(m))),
                     Models::Loaded(names) if names.is_empty() => say("The provider names no models."),
                     Models::Loaded(names) => {
                         for name in names {
-                            if ui.selectable_label(false, body(name)).clicked() {
+                            if ui.selectable_label(false, body(display_message(name))).clicked() {
                                 pick = Some(name.clone());
+                                ui.close();
                             }
                         }
                     }
@@ -153,6 +194,7 @@ fn model_list(ui: &mut Ui, id: &str, list: &Models, ask: &mut bool) -> Option<St
             })
         })
         .inner;
+    combo_state(&r, pick.is_some(), pick.as_deref().map(display_message));
     note(ui, &format!("{id}.list"), &r.response);
     // the content is drawn only while the list is open
     let open = r.inner.is_some();

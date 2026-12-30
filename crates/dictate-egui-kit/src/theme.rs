@@ -71,13 +71,21 @@ pub struct Theme {
     pub field: Color32,
     /// Text (`on_surface`)
     pub text: Color32,
+    /// Headings and actions on the plain page need no adjustment for a field selection.
+    pub surface_text: Color32,
     /// Nebentext, Labels, Platzhalter (`on_surface_variant`)
     pub soft: Color32,
     /// Akzent (`primary`)
     pub accent: Color32,
+    /// Links and selected chips have different backgrounds from the primary button.
+    pub accent_text: Color32,
+    pub chip_text: Color32,
+    /// Original state layer, independent of the adjusted button label.
+    pub button_hover: Color32,
     /// Text auf dem Akzent, Hauptknopf (`on_primary`)
     pub on_accent: Color32,
     pub error: Color32,
+    pub error_stroke: Color32,
     /// Rahmen und Trennlinien (`outline_variant`)
     pub line: Color32,
     /// Zwischenton der Pixelwelle (`Palette::mix`, wie im Overlay von `dictate-ui`)
@@ -90,6 +98,25 @@ fn c(rgb: Rgb) -> Color32 {
 
 impl Theme {
     pub fn from_palette(p: &Palette) -> Theme {
+        let mut t = Self::original(p);
+        if !t.dark {
+            // Derive each shared foreground once, including the translucent selection backgrounds.
+            let over = |bg, alpha| blend(bg, t.accent, alpha);
+            t.surface_text = readable(t.text, &[t.surface]);
+            t.text = readable(
+                t.text,
+                &[t.surface, t.sidebar, t.raised, t.field, over(t.sidebar, ROW_FILL), over(t.field, SELECTION_FILL), over(t.raised, SELECTION_FILL)],
+            );
+            t.soft = readable(t.soft, &[t.surface, t.sidebar, t.raised, t.field]);
+            t.accent_text = readable(t.accent, &[t.surface]);
+            t.chip_text = readable(t.accent, &[over(t.surface, CHIP_FILL)]);
+            t.on_accent = readable(t.on_accent, &[t.accent, blend(t.accent, t.button_hover, STATE_LAYER)]);
+            t.error = readable(t.error, &[t.surface, t.raised]);
+        }
+        t
+    }
+
+    fn original(p: &Palette) -> Theme {
         Theme {
             dark: p.dark,
             surface: c(p.surface),
@@ -97,10 +124,15 @@ impl Theme {
             raised: c(p.surface_container),
             field: c(p.surface_container_high),
             text: c(p.on_surface),
+            surface_text: c(p.on_surface),
             soft: c(p.on_surface_variant),
             accent: c(p.primary),
+            accent_text: c(p.primary),
+            chip_text: c(p.primary),
+            button_hover: c(p.on_primary),
             on_accent: c(p.on_primary),
             error: c(p.error),
+            error_stroke: c(p.error),
             line: c(p.outline_variant),
             wave_mix: c(p.mix()),
         }
@@ -121,8 +153,7 @@ impl Theme {
         with_alpha(self.text, 128)
     }
 
-    /// Fill and text of a primary button that is switched off: without the accent, but the label can still be read. The light
-    /// palette has less contrast, so its label is the text and not the softer tone.
+    /// Keep disabled primary buttons on a neutral surface with a readable label.
     pub fn disabled_button(&self) -> (Color32, Color32) {
         (self.raised, if self.dark { self.soft } else { self.text })
     }
@@ -134,6 +165,7 @@ impl Theme {
     pub fn text_pairs(&self) -> Vec<(&'static str, Color32, Color32)> {
         let over = |bg: Color32, a: u8| blend(bg, self.accent, a);
         vec![
+            ("title on surface", self.surface_text, self.surface),
             ("text on surface", self.text, self.surface),
             ("text on sidebar", self.text, self.sidebar),
             ("text on raised", self.text, self.raised),
@@ -142,12 +174,12 @@ impl Theme {
             ("soft on sidebar", self.soft, self.sidebar),
             ("soft on raised", self.soft, self.raised),
             ("soft on field (placeholder)", self.soft, self.field),
-            ("accent on surface (links, labels)", self.accent, self.surface),
-            ("accent on selected chip", self.accent, over(self.surface, CHIP_FILL)),
+            ("accent on surface (links, labels)", self.accent_text, self.surface),
+            ("accent on selected chip", self.chip_text, over(self.surface, CHIP_FILL)),
             ("error on surface", self.error, self.surface),
             ("error on raised", self.error, self.raised),
             ("on_accent on accent (primary button)", self.on_accent, self.accent),
-            ("on_accent on hovered primary button", self.on_accent, blend(self.accent, self.on_accent, STATE_LAYER)),
+            ("on_accent on hovered primary button", self.on_accent, blend(self.accent, self.button_hover, STATE_LAYER)),
             ("text on active sidebar row", self.text, over(self.sidebar, ROW_FILL)),
             ("text on selection in a field", self.text, over(self.field, SELECTION_FILL)),
             ("text on selected popup row", self.text, over(self.raised, SELECTION_FILL)),
@@ -156,17 +188,34 @@ impl Theme {
     }
 }
 
-/// `fg` mit Deckkraft `a` (von 255) über dem deckenden `bg`, im sRGB-Raum wie egui mischt
-#[cfg(test)]
-pub fn blend(bg: Color32, fg: Color32, a: u8) -> Color32 {
-    let t = f32::from(a) / 255.0;
-    let ch = |b: u8, f: u8| (f32::from(b) + (f32::from(f) - f32::from(b)) * t).round() as u8;
-    Color32::from_rgb(ch(bg.r(), fg.r()), ch(bg.g(), fg.g()), ch(bg.b(), fg.b()))
+/// Scale all sRGB channels from the original colour, avoiding cumulative rounding and hue drift.
+/// A palette may mix light and dark backgrounds. If no shade works, keep the best minimum contrast.
+fn readable(original: Color32, backgrounds: &[Color32]) -> Color32 {
+    let mut best = original;
+    let mut best_ratio = 0.0;
+    for step in 0..=255 {
+        let candidate = blend(original, Color32::BLACK, step);
+        let ratio = backgrounds.iter().map(|&bg| contrast(candidate, bg)).fold(f32::INFINITY, f32::min);
+        if ratio >= 4.5 {
+            return candidate;
+        }
+        if ratio > best_ratio {
+            best = candidate;
+            best_ratio = ratio;
+        }
+    }
+    best
+}
+
+/// Match egui's rounded premultiplied foreground and the remaining background contribution.
+fn blend(bg: Color32, fg: Color32, a: u8) -> Color32 {
+    let fg = with_alpha(fg, a);
+    let bg = with_alpha(bg, 255 - a);
+    Color32::from_rgb(bg.r() + fg.r(), bg.g() + fg.g(), bg.b() + fg.b())
 }
 
 /// Kontrastverhältnis nach WCAG 2 (1 bis 21) zweier deckender Farben
-#[cfg(test)]
-pub fn contrast(a: Color32, b: Color32) -> f32 {
+fn contrast(a: Color32, b: Color32) -> f32 {
     fn lum(c: Color32) -> f32 {
         let lin = |v: u8| {
             let v = f32::from(v) / 255.0;
@@ -458,7 +507,7 @@ fn style(t: &Theme) -> Style {
     v.text_edit_bg_color = Some(t.field);
     v.faint_bg_color = t.raised;
     v.code.bg_color = t.field;
-    v.hyperlink_color = t.accent;
+    v.hyperlink_color = t.accent_text;
     v.warn_fg_color = t.text;
     v.error_fg_color = t.error;
     v.window_corner_radius = CornerRadius::same(RADIUS as u8);
@@ -534,22 +583,72 @@ mod tests {
         assert_eq!(change((&light, &Source::File), (&light, &Source::File)), (false, false));
     }
 
-    /// Regel 5 und Messpunkt M5: Kontrast jeder Textpaarung (Ausgabe mit `--nocapture`). Dunkel mindestens 4,5:1;
-    /// hell nur gemessen, die Farben bleiben exakt wie Noctalia sie liefert (Entscheidung 21)
     #[test]
     fn text_pairs_have_contrast() {
-        let mut below = Vec::new();
-        for (what, fg, bg) in theme(DARK).text_pairs() {
-            let r = contrast(fg, bg);
-            println!("M5 Tokyo Night dark: {what} {r:.2}");
-            if r < 4.5 {
-                below.push(what);
-            }
+        let palette = Palette::parse(LIGHT).unwrap();
+        let before = Theme::original(&palette);
+        let after = Theme::from_palette(&palette);
+        assert!(contrast(before.soft, before.surface) < 4.5);
+        assert!(contrast(before.text, before.field) < 4.5);
+        assert!(contrast(before.chip_text, blend(before.surface, before.accent, CHIP_FILL)) < 4.5);
+        assert!(contrast(before.surface_text, before.surface) >= 4.5);
+        assert_eq!(after.surface_text, before.surface_text);
+        assert_eq!(after.accent, before.accent);
+        assert_eq!(after.button_hover, before.button_hover);
+        assert_eq!(after.field, before.field);
+        assert_eq!(after.surface, before.surface);
+        for (what, fg, bg) in after.text_pairs() {
+            let ratio = contrast(fg, bg);
+            println!("M5 Tokyo Night light: {what} {ratio:.2}");
+            assert!(ratio >= 4.5, "{what}: {ratio:.2}");
         }
-        assert!(below.is_empty(), "unter 4,5:1 bei Tokyo Night dunkel: {below:?}");
-        for (what, fg, bg) in theme(LIGHT).text_pairs() {
-            println!("M5 Tokyo Night light (only measured): {what} {:.2}", contrast(fg, bg));
+    }
+
+    #[test]
+    fn dark_palette_is_unchanged() {
+        let palette = Palette::parse(DARK).unwrap();
+        let dark = Theme::from_palette(&palette);
+        assert_eq!(dark, Theme::original(&palette));
+        for (what, fg, bg) in dark.text_pairs() {
+            assert!(contrast(fg, bg) >= 4.5, "{what}");
         }
+    }
+
+    #[test]
+    fn readable_light_colours_keep_their_original_channels() {
+        let mut palette = Palette::parse(LIGHT).unwrap();
+        palette.on_surface = Rgb(12, 24, 36);
+        palette.on_surface_variant = Rgb(35, 40, 55);
+        palette.primary = Rgb(0, 30, 70);
+        palette.on_primary = Rgb(255, 255, 255);
+        palette.error = Rgb(110, 0, 25);
+        assert_eq!(Theme::from_palette(&palette), Theme::original(&palette));
+        let blue = readable(Color32::from_rgb(0, 128, 255), &[Color32::WHITE]);
+        assert_eq!(blue.r(), 0);
+        assert!(blue.b() < 255 && blue.b().abs_diff(blue.g() * 2) <= 1);
+    }
+
+    #[test]
+    fn extreme_light_palette_stops_at_the_first_readable_shade() {
+        let mut p = Palette::parse(LIGHT).unwrap();
+        let white = Rgb(255, 255, 255);
+        p.surface = white;
+        p.surface_container = white;
+        p.surface_container_low = white;
+        p.surface_container_high = white;
+        p.primary = white;
+        p.on_primary = white;
+        p.on_surface = white;
+        p.on_surface_variant = white;
+        let t = Theme::from_palette(&p);
+        assert_eq!(t.text, Color32::from_gray(118));
+        assert_eq!(t.soft, t.text);
+        assert_eq!(t.accent_text, t.text);
+        assert_eq!(t.chip_text, t.text);
+        assert_eq!(t.on_accent, t.text);
+        assert_eq!(readable(t.text, &[Color32::WHITE]), t.text);
+        // No shade can reach the target against this middle grey by darkening alone.
+        assert_eq!(readable(Color32::from_gray(64), &[Color32::from_gray(64)]), Color32::BLACK);
     }
 
     /// A button that is switched off steps back, but its label can be read, in both themes; and it is no enabled one.
@@ -566,9 +665,7 @@ mod tests {
             };
             let ground = mixed(t.surface, fill);
             let r = contrast(mixed(ground, label), ground);
-            // the light palette is taken as it is: no less than the button that is switched on
-            let least = if t.dark { 4.5 } else { contrast(t.on_accent, t.accent) };
-            assert!(r >= least, "{} theme: {r:.2} of {least:.2}", if t.dark { "dark" } else { "light" });
+            assert!(r >= 4.5, "{} theme: {r:.2}", if t.dark { "dark" } else { "light" });
             assert!(contrast(ground, t.accent) > 2.0, "it looks like an enabled one");
         }
     }

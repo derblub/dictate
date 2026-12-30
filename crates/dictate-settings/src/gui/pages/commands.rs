@@ -60,7 +60,7 @@ const COMMANDS: [(&str, &str, &str); 26] = [
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     page_header(ui, "Voice commands", "Spoken words that act instead of being typed.");
-    feature_switch(ui, &mut app.edited.features.voice_commands, "Enabled", "Disabled");
+    feature_switch(ui, &mut app.edited.features.voice_commands, "Voice commands");
     // Its own switch, also with voice commands off (decision of 18.12.2026)
     group(ui, "Numbers", |ui| {
         field(
@@ -90,7 +90,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             hairline(ui);
             ui.horizontal(|ui| {
                 cell(ui, egui::vec2(200.0, 32.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.label(body(*de));
+                    let phrase = ui.label(body(*de));
+                    ui.ctx().accesskit_node_builder(phrase.id, |node| node.set_language("de"));
                 });
                 cell(ui, egui::vec2(200.0, 32.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.label(body(*en));

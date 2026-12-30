@@ -88,7 +88,7 @@ impl Own for Diagnose {
             "Diagnosis",
             "Find out why something broke. It reads the state and the logs of this computer, shows you the report and asks the AI for likely causes. Open it with Mod+Shift+I.",
         );
-        feature_switch(ui, &mut d.enabled, "Enabled", "Disabled");
+        feature_switch(ui, &mut d.enabled, "Diagnosis");
         if !d.enabled {
             ui.add(egui::Label::new(secondary("The diagnosis is off and nothing is collected. Turn it on and press Apply.")).wrap());
             ui.add_space(24.0);

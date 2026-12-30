@@ -56,11 +56,11 @@ Auf gefüllten Akzentflächen steht in beiden Programmen `on_primary`, nie `surf
 
 ### Kontrast
 
-Regel 5 nach Entscheidung 21: jede Textpaarung, die das Einstellungsfenster zeichnet, hat bei Tokyo Night dunkel
-mindestens 4,5:1 (`Theme::text_pairs`, Test `text_pairs_have_contrast`; wer ein Widget mit neuer Paarung baut, trägt
-sie dort ein). Helle Schemata werden nur gemessen (Ausgabe des Tests, Messpunkt M5); die Farben bleiben exakt wie
-Noctalia sie liefert, auch wenn ein Paar darunter liegt. Text steht in `on_*`-Rollen auf ihrer Fläche, Nebentext in
-`on_surface_variant`; dazu `primary` (Akzenttext) und `error` (Fehlertext) auf `surface` wie bei Material 3 (L49).
+Regel 5: Beim Laden heller Paletten prüft das Einstellungsfenster die Schriftfarben auf ihren Flächen,
+einschließlich der gemischten Auswahlflächen. Unter 4,5:1 dunkelt es die jeweilige Schriftfarbe in gleichmäßigen
+Schritten ab. Ist der Zielwert unerreichbar, gilt die Stufe mit dem besten Mindestkontrast. Die Palettendatei,
+die Akzentflächen und dunkle Paletten bleiben unverändert. Neue Textpaarungen in `Theme::text_pairs` und bei
+der betreffenden Rolle in `Theme::from_palette` ergänzen (Test `text_pairs_have_contrast`).
 Abgeschaltete Bedienelemente (30 % bzw. 50 %) treten bewusst zurück und sind ausgenommen.
 
 ## Schrift

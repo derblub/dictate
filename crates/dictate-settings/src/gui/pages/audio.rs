@@ -82,7 +82,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             pixel_cols(ui, if waiting { ColsMode::Waiting } else { ColsMode::Level { frac, speech: app.speech } });
             ui.label(mono(format!("{:>6.1} dB", app.level_db)));
             if app.speech {
-                ui.label(text("Speech", Size::Small, egui::FontFamily::Proportional, th().accent));
+                ui.label(text("Speech", Size::Small, egui::FontFamily::Proportional, th().accent_text));
             }
         });
         if let Some(e) = &app.meter_error {

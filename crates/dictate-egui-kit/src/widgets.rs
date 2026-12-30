@@ -49,8 +49,38 @@ pub const LANGUAGES: [(&str, &str); 14] = [
     ("auto", "Detect automatically"),
 ];
 
+pub fn settings_language(ui: &Ui) {
+    ui.ctx().accesskit_node_builder(egui::accesskit_root_id(), |node| node.set_language("en"));
+}
+
+pub fn tab_list(ui: &Ui) {
+    ui.ctx().accesskit_node_builder(ui.unique_id(), |node| node.set_role(egui::Role::TabList));
+}
+
+pub fn tab_state(response: &Response, label: &str, active: bool) {
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Tab, response.enabled(), label));
+    response.ctx.accesskit_node_builder(response.id, |node| {
+        node.clear_toggled();
+        node.set_selected(active);
+    });
+}
+
+fn heading(response: Response, title: &str, level: usize) {
+    response.ctx.accesskit_node_builder(response.id, |node| {
+        node.set_role(egui::Role::Heading);
+        node.set_label(title);
+        node.set_level(level);
+        node.clear_value();
+    });
+}
+
+/// Keep the visible label as the source of the announcement. AccessKit compares consecutive trees.
+pub fn announce(response: &Response) {
+    response.ctx.accesskit_node_builder(response.id, |node| node.set_live(egui::accesskit::Live::Polite));
+}
+
 pub fn page_header(ui: &mut Ui, title: &str, intro: &str) {
-    ui.label(text(title, Size::Title, fam_title(), th().text));
+    heading(ui.label(text(title, Size::Title, fam_title(), th().surface_text)), title, 0);
     ui.add_space(4.0);
     ui.add(egui::Label::new(secondary(intro)).wrap());
     ui.add_space(32.0);
@@ -72,25 +102,71 @@ pub fn messages<R>(ui: &mut Ui, what: impl std::hash::Hash + std::fmt::Debug, ad
 
 /// Gruppe: Label (0,8 em, Gewicht 600, Nebentext; L40), darunter der Inhalt, danach 32 px Abstand. Keine Kästen.
 pub fn group<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.label(group_label(label));
+    heading(ui.label(group_label(label)), label, 1);
     ui.add_space(8.0);
     let r = add(ui);
     ui.add_space(32.0);
     r
 }
 
+// Only the controls drawn inside the field belong to it. Keep IDs, never their values.
+fn field_controls() -> egui::Id {
+    egui::Id::unique("dictate-field-controls")
+}
+
+fn field_control(response: &Response, error: bool) {
+    if error {
+        crate::reveal::refused_control(response);
+        response.ctx.accesskit_node_builder(response.id, |node| node.set_invalid(egui::accesskit::Invalid::True));
+    }
+    if response.ctx.has_accesskit_node(response.id) {
+        response.ctx.data_mut(|d| {
+            if let Some(ids) = d.get_temp_mut_or_default::<Option<Vec<(egui::Id, bool)>>>(field_controls()) {
+                ids.push((response.id, error));
+            }
+        });
+    }
+}
+
 /// Feld mit Label (1 em, Nebentext) darüber, optionalem Hinweis und Fehlermeldung (0,85 em) darunter.
 pub fn field<R>(ui: &mut Ui, label: &str, hint: Option<&str>, err: Option<&str>, add: impl FnOnce(&mut Ui, bool) -> R) -> R {
-    let top = ui.label(secondary(label)).rect;
+    let top = ui.label(secondary(label));
     ui.add_space(0.0);
-    let r = add(ui, err.is_some());
+    let active = ui.ctx().has_accesskit_node(top.id);
+    let previous = active.then(|| ui.data_mut(|d| d.get_temp_mut_or_default::<Option<Vec<(egui::Id, bool)>>>(field_controls()).replace(Vec::new())));
+    let r = ui.label_inputs_by(top.id, |ui| add(ui, err.is_some()));
+    if let Some(previous) = previous {
+        let ids = ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<Option<Vec<(egui::Id, bool)>>>(field_controls()), previous));
+        let ids = ids.unwrap_or_default();
+        let single = ids.len() == 1;
+        for (id, bad) in ids {
+            let error = err.filter(|_| single || bad);
+            ui.ctx().accesskit_node_builder(id, |node| {
+                // A placeholder or a unit like "ms" must not override the field name.
+                if single || node.label().is_none() {
+                    node.clear_label();
+                    node.set_labelled_by(vec![top.id.accesskit_id()]);
+                }
+                if error.is_some() && !bad {
+                    node.set_invalid(egui::accesskit::Invalid::True);
+                }
+                if let Some(description) = error.or(hint) {
+                    if let Some(selected) = node.description() {
+                        node.set_description(format!("{selected} {description}"));
+                    } else {
+                        node.set_description(description);
+                    }
+                }
+            });
+        }
+    }
     if let Some(h) = hint {
         ui.add(egui::Label::new(small(h)).wrap());
     }
     if let Some(e) = err {
         ui.add_space(0.0);
         let message = field_error(ui, e).rect;
-        crate::reveal::refused_field(ui, top, message);
+        crate::reveal::refused_field(ui, top.rect, message);
     }
     ui.add_space(16.0);
     r
@@ -99,6 +175,7 @@ pub fn field<R>(ui: &mut Ui, label: &str, hint: Option<&str>, err: Option<&str>,
 /// What is wrong with a field, in red below it. A refused save scrolls there ([`crate::reveal`]).
 pub fn field_error(ui: &mut Ui, msg: &str) -> Response {
     let r = ui.add(egui::Label::new(text(msg, Size::Small, FontFamily::Proportional, th().error)).wrap());
+    // The action bar announces a refused save once. The field exposes the same message as its description.
     crate::layout_log::note(ui, || "field.error".into(), &r);
     crate::reveal::refused_at(ui, r.rect);
     r
@@ -110,9 +187,9 @@ fn error_scope<R>(ui: &mut Ui, error: bool, add: impl FnOnce(&mut Ui) -> R) -> R
         if error {
             let w = &mut ui.style_mut().visuals.widgets;
             for s in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
-                s.bg_stroke = Stroke::new(1.0, th().error);
+                s.bg_stroke = Stroke::new(1.0, th().error_stroke);
             }
-            ui.style_mut().visuals.selection.stroke = Stroke::new(1.0, th().error);
+            ui.style_mut().visuals.selection.stroke = Stroke::new(1.0, th().error_stroke);
         }
         add(ui)
     });
@@ -122,20 +199,26 @@ fn error_scope<R>(ui: &mut Ui, error: bool, add: impl FnOnce(&mut Ui) -> R) -> R
     out.inner
 }
 
+fn editor(ui: &mut Ui, error: bool, add: impl FnOnce(&mut Ui) -> Response) -> Response {
+    let response = error_scope(ui, error, add);
+    field_control(&response, error);
+    response
+}
+
 pub fn text_edit(ui: &mut Ui, val: &mut String, error: bool, width: f32) -> Response {
-    error_scope(ui, error, |ui| ui.add(egui::TextEdit::singleline(val).desired_width(width).margin(Margin::symmetric(16, 10))))
+    editor(ui, error, |ui| ui.add(egui::TextEdit::singleline(val).desired_width(width).margin(Margin::symmetric(16, 10))))
 }
 
 /// Wie [`text_edit`], bei leerem Feld mit grauem Platzhalter `hint` (etwa der Vorgabewert, der dann gilt).
 pub fn text_edit_hint(ui: &mut Ui, val: &mut String, hint: &str, error: bool, width: f32) -> Response {
-    error_scope(ui, error, |ui| {
+    editor(ui, error, |ui| {
         ui.add(egui::TextEdit::singleline(val).hint_text(RichText::new(hint).color(th().soft)).desired_width(width).margin(Margin::symmetric(16, 10)))
     })
 }
 
 /// Wie [`mono_edit`], bei leerem Feld mit grauem Platzhalter `hint`.
 pub fn mono_edit_hint(ui: &mut Ui, val: &mut String, hint: &str, error: bool, width: f32) -> Response {
-    error_scope(ui, error, |ui| ui.add(mono_field(val, hint, width)))
+    editor(ui, error, |ui| ui.add(mono_field(val, hint, width)))
 }
 
 fn mono_field<'t>(val: &'t mut String, hint: &str, width: f32) -> egui::TextEdit<'t> {
@@ -152,6 +235,11 @@ fn mono_field<'t>(val: &'t mut String, hint: &str, width: f32) -> egui::TextEdit
 /// judged here each time the field lays it out, which it does after every single change. A frame in which it was a secret at any
 /// moment gives nothing to the clipboard, to PRIMARY or to assistive programs, and leaves nothing to undo.
 pub fn secret_edit_hint(ui: &mut Ui, val: &mut String, hint: &str, hides: fn(&str) -> bool, error: bool, width: f32) -> Response {
+    conditional_edit(ui, val, hint, hides, error, width, TextStyle::Monospace)
+}
+
+/// Use the normal body font for model names and the address font for endpoints.
+pub fn conditional_edit(ui: &mut Ui, val: &mut String, hint: &str, hides: fn(&str) -> bool, error: bool, width: f32, style: TextStyle) -> Response {
     let before = hides(val);
     let mut secret = before;
     let sent = ui.output(|o| (o.commands.len(), o.events.len()));
@@ -160,20 +248,24 @@ pub fn secret_edit_hint(ui: &mut Ui, val: &mut String, hint: &str, hides: fn(&st
         secret |= hidden;
         let shown = if hidden { dots(content.as_str()) } else { content.as_str().to_owned() };
         // as the field does it without a layouter; the placeholder colour stands for the one of the field
-        let font = TextStyle::Monospace.resolve(ui.style());
+        let font = style.resolve(ui.style());
         let line_height = ui.fonts_mut(|f| f.row_height(&font)) + ui.spacing().extra_text_line_spacing;
         let mut job = egui::text::LayoutJob::simple_singleline(shown, font, Color32::PLACEHOLDER);
         job.keep_trailing_whitespace = true;
         job.sections.iter_mut().for_each(|s| s.format.line_height = Some(line_height));
         ui.fonts_mut(|f| f.layout_job(job))
     };
-    let mut out = error_scope(ui, error, |ui| mono_field(val, hint, width).password(before).layouter(&mut layouter).show(ui));
+    let mut out = error_scope(ui, error, |ui| mono_field(val, hint, width).font(style.clone()).password(before).layouter(&mut layouter).show(ui));
+    field_control(&out.response, error);
     if secret || hides(val) {
         ui.output_mut(|o| {
             o.commands.truncate(sent.0);
             o.events.truncate(sent.1);
         });
-        ui.ctx().accesskit_node_builder(out.response.id, |node| node.set_value(if hides(val) { dots(val) } else { val.clone() }));
+        ui.ctx().accesskit_node_builder(out.response.id, |node| {
+            node.set_role(egui::Role::PasswordInput);
+            node.set_value(dots(val));
+        });
         out.state.clear_undoer();
     }
     out.response.response
@@ -189,17 +281,17 @@ pub fn field_warning(ui: &mut Ui, msg: &str) {
 }
 
 pub fn mono_edit(ui: &mut Ui, val: &mut String, error: bool, width: f32) -> Response {
-    error_scope(ui, error, |ui| ui.add(egui::TextEdit::singleline(val).font(TextStyle::Monospace).desired_width(width).margin(Margin::symmetric(16, 10))))
+    editor(ui, error, |ui| ui.add(egui::TextEdit::singleline(val).font(TextStyle::Monospace).desired_width(width).margin(Margin::symmetric(16, 10))))
 }
 
 pub fn text_area(ui: &mut Ui, val: &mut String, rows: usize, error: bool, width: f32) -> Response {
-    error_scope(ui, error, |ui| ui.add(egui::TextEdit::multiline(val).desired_rows(rows).desired_width(width).margin(Margin::symmetric(16, 12))))
+    editor(ui, error, |ui| ui.add(egui::TextEdit::multiline(val).desired_rows(rows).desired_width(width).margin(Margin::symmetric(16, 12))))
 }
 
 /// Zahlenfeld (Ziehen oder Tippen) mit Einheit. `limits` are those of the program that reads the setting, never narrower ones:
 /// the field moves a value outside of them to the nearest one as soon as it is drawn.
 pub fn number<N: Numeric, L: Numeric>(ui: &mut Ui, val: &mut N, (min, max): (L, L), suffix: &str, error: bool) -> Response {
-    error_scope(ui, error, |ui| {
+    editor(ui, error, |ui| {
         ui.scope(|ui| {
             ui.spacing_mut().button_padding = vec2(16.0, 10.0);
             ui.spacing_mut().interact_size.y = 40.0;
@@ -209,6 +301,21 @@ pub fn number<N: Numeric, L: Numeric>(ui: &mut Ui, val: &mut N, (min, max): (L, 
     })
 }
 
+/// Escape clears egui's focus before the menu closes. Return to the opener so the next Tab continues in the form.
+pub fn combo_state(menu: &egui::InnerResponse<Option<()>>, picked: bool, selection: Option<&str>) {
+    let r = &menu.response;
+    if menu.inner.is_some() && (picked || r.ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
+        r.request_focus();
+    }
+    let open = egui::ComboBox::is_open(&r.ctx, r.id);
+    r.ctx.accesskit_node_builder(r.id, |node| {
+        node.set_expanded(open);
+        if let Some(value) = selection {
+            node.set_description(format!("Selected: {value}."));
+        }
+    });
+}
+
 /// Dropdown mit Auswahl aus `(wert, anzeige)`.
 pub fn combo(ui: &mut Ui, id: &str, val: &mut String, options: &[(String, String)], width: f32, error: bool) -> bool {
     let mut current = options.iter().find(|(v, _)| v == val).map(|(_, l)| l.clone()).unwrap_or_else(|| val.clone());
@@ -216,24 +323,37 @@ pub fn combo(ui: &mut Ui, id: &str, val: &mut String, options: &[(String, String
         current = "Choose…".into();
     }
     let mut changed = false;
-    error_scope(ui, error, |ui| {
+    editor(ui, error, |ui| {
         ui.spacing_mut().button_padding = vec2(16.0, 10.0);
-        egui::ComboBox::from_id_salt(id).width(width).selected_text(body(current)).show_ui(ui, |ui| {
+        let menu = egui::ComboBox::from_id_salt(id).width(width).selected_text(body(&current)).show_ui(ui, |ui| {
             ui.spacing_mut().button_padding = vec2(12.0, 6.0);
             for (v, l) in options {
                 if ui.selectable_label(val == v, body(l.clone())).clicked() {
                     *val = v.clone();
                     changed = true;
+                    ui.close();
                 }
             }
         });
+        let selected = if changed { options.iter().find(|(v, _)| v == val).map(|(_, l)| l.as_str()) } else { Some(current.as_str()) };
+        combo_state(&menu, changed, selected);
+        menu.response
     });
     changed
 }
 
 /// Ein Chip. Gewählt: Rahmen Akzent, Fläche Akzent 10 %, Text Akzent. Hover: Rahmen Akzent 40 %.
 pub fn chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
-    let color = if selected { th().accent } else { th().soft };
+    draw_chip(ui, label, selected, true)
+}
+
+/// The same appearance for a read-only status, without an inert Tab stop.
+pub fn status_chip(ui: &mut Ui, label: &str) {
+    draw_chip(ui, label, true, false);
+}
+
+fn draw_chip(ui: &mut Ui, label: &str, selected: bool, interactive: bool) -> Response {
+    let color = if selected { th().chip_text } else { th().soft };
     let galley = egui::WidgetText::from(text(label, Size::Body, FontFamily::Proportional, color)).into_galley(
         ui,
         Some(egui::TextWrapMode::Extend),
@@ -241,7 +361,12 @@ pub fn chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
         TextStyle::Button,
     );
     let size = galley.size() + vec2(24.0, 16.0);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(size, if interactive { Sense::click() } else { Sense::hover() });
+    if interactive {
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, resp.enabled(), selected, label));
+    } else {
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, label));
+    }
     let stroke = if selected {
         th().accent
     } else if resp.hovered() {
@@ -277,6 +402,11 @@ pub fn toggle_chip(ui: &mut Ui, val: &mut bool, on: &str, off: &str) -> Response
     if r.clicked() {
         *val = !*val;
     }
+    field_control(&r, false);
+    ui.ctx().accesskit_node_builder(r.id, |node| {
+        node.set_role(egui::Role::Switch);
+        node.set_toggled((*val).into());
+    });
     r
 }
 
@@ -296,23 +426,66 @@ pub fn chips(ui: &mut Ui, val: &mut String, options: &[(&str, String)]) -> bool 
 }
 
 /// Slider: Spur 8 px rund in Linienfarbe, Füllung Akzent, Daumen 24 px rund. Gibt `true` bei Änderung.
-pub fn slider(ui: &mut Ui, val: &mut f64, (min, max): (f64, f64), step: f64, width: f32) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click_and_drag());
+pub fn slider(ui: &mut Ui, label: &str, val: &mut f64, (min, max): (f64, f64), step: f64, width: f32) -> bool {
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click_and_drag());
+    use egui::accesskit::{Action, ActionData};
+    use egui::Key;
+    let focused = resp.has_focus();
+    if focused {
+        ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() }));
+    }
+    let requested = ui.input(|input| {
+        let direct = input
+            .accesskit_action_requests(resp.id, Action::SetValue)
+            .filter_map(|r| match r.data {
+                Some(ActionData::NumericValue(v)) if v.is_finite() => Some(v),
+                _ => None,
+            })
+            .last();
+        let key = |k| if focused { input.num_presses(k) } else { 0 };
+        let up = key(Key::ArrowRight) + key(Key::ArrowUp) + input.num_accesskit_action_requests(resp.id, Action::Increment);
+        let down = key(Key::ArrowLeft) + key(Key::ArrowDown) + input.num_accesskit_action_requests(resp.id, Action::Decrement);
+        direct.or_else(|| {
+            if key(Key::Home) > 0 {
+                Some(min)
+            } else if key(Key::End) > 0 {
+                Some(max)
+            } else {
+                (up != down).then_some(*val + (up as f64 - down as f64) * step)
+            }
+        })
+    });
+    let pointer = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()).map(|pos| {
+        let t = ((pos.x - rect.left() - 12.0) / (rect.width() - 24.0)).clamp(0.0, 1.0) as f64;
+        min + t * (max - min)
+    });
     let mut changed = false;
-    if resp.dragged() || resp.clicked() {
-        if let Some(pos) = resp.interact_pointer_pos() {
-            let t = ((pos.x - rect.left() - 12.0) / (rect.width() - 24.0)).clamp(0.0, 1.0) as f64;
-            let mut v = min + t * (max - min);
-            if step > 0.0 {
-                v = (v / step).round() * step;
-            }
-            let v = v.clamp(min, max);
-            if (v - *val).abs() > f64::EPSILON {
-                *val = v;
-                changed = true;
-            }
+    if let Some(v) = pointer.or(requested).filter(|_| resp.enabled()) {
+        let v = if step > 0.0 { (v / step).round() * step } else { v };
+        let v = v.clamp(min, max);
+        if (v - *val).abs() > f64::EPSILON {
+            *val = v;
+            changed = true;
         }
     }
+    if changed {
+        resp.mark_changed();
+    }
+    resp.widget_info(|| egui::WidgetInfo::slider(resp.enabled(), *val, label));
+    ui.ctx().accesskit_node_builder(resp.id, |node| {
+        node.set_min_numeric_value(min);
+        node.set_max_numeric_value(max);
+        node.set_numeric_value_step(step);
+        if resp.enabled() {
+            node.add_action(Action::SetValue);
+            if *val < max {
+                node.add_action(Action::Increment);
+            }
+            if *val > min {
+                node.add_action(Action::Decrement);
+            }
+        }
+    });
     let t = ((*val - min) / (max - min)).clamp(0.0, 1.0) as f32;
     let cx = rect.left() + 12.0 + t * (rect.width() - 24.0);
     let rail = Rect::from_center_size(rect.center(), vec2(rect.width(), 8.0));
@@ -336,7 +509,7 @@ fn button(ui: &mut Ui, label: &str, kind: Kind, enabled: bool) -> Response {
     let color = match kind {
         Kind::Primary if !enabled => th().disabled_button().1,
         Kind::Primary => th().on_accent,
-        Kind::Secondary => th().text,
+        Kind::Secondary => th().surface_text,
     };
     let px = 12.0;
     let rich: RichText = text(label, Size::Body, FontFamily::Proportional, color);
@@ -344,6 +517,7 @@ fn button(ui: &mut Ui, label: &str, kind: Kind, enabled: bool) -> Response {
     let size = galley.size() + vec2(48.0, 2.0 * px);
     let (rect, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
     let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled && resp.enabled(), label));
     let fade = if enabled { 1.0 } else { 0.3 };
     let p = ui.painter();
     match kind {
@@ -351,7 +525,7 @@ fn button(ui: &mut Ui, label: &str, kind: Kind, enabled: bool) -> Response {
         Kind::Primary => {
             p.rect_filled(rect, CONTROL, if enabled { th().accent } else { th().disabled_button().0 });
             if enabled && resp.hovered() {
-                p.rect_filled(rect, CONTROL, with_alpha(th().on_accent, STATE_LAYER));
+                p.rect_filled(rect, CONTROL, with_alpha(th().button_hover, STATE_LAYER));
             }
         }
         Kind::Secondary => {
@@ -404,9 +578,15 @@ fn paint_pixel(ui: &Ui, rect: Rect, color: Color32) {
 }
 
 /// Pixel-Meter: 8 Zellen, Zelle 8 px auf 11 px Raster, gefüllt Akzent, leer Text 12 %.
-pub fn pixel_meter(ui: &mut Ui, frac: f32) -> Response {
+pub fn pixel_meter(ui: &mut Ui, label: &str, frac: f32) -> Response {
     let (cells, size, pitch) = (8usize, 8.0, 11.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(pitch * cells as f32 - (pitch - size), size), Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, label));
+    ui.ctx().accesskit_node_builder(resp.id, |node| {
+        node.set_min_numeric_value(0.0);
+        node.set_max_numeric_value(100.0);
+        node.set_numeric_value((frac.clamp(0.0, 1.0) * 100.0).round() as f64);
+    });
     let filled = (frac.clamp(0.0, 1.0) * cells as f32).round() as usize;
     for i in 0..cells {
         let r = Rect::from_min_size(rect.min + vec2(i as f32 * pitch, 0.0), Vec2::splat(size));
@@ -494,8 +674,15 @@ pub fn string_list_flagged(
         ui.horizontal(|ui| {
             let err = bad(i);
             let r = if mono { mono_edit(ui, item, err, width) } else { text_edit(ui, item, err, width) };
-            changed |= r.changed();
-            if link_button(ui, remove_label).clicked() {
+            let item_label = match add_label {
+                "Add term" => "Term",
+                "Add phrase" => "Phrase",
+                "Add app_id" => "Application ID",
+                _ => "Entry",
+            };
+            let name = format!("{item_label} {}", i + 1);
+            changed |= r.accessible_name(&name).changed();
+            if link_button(ui, remove_label).accessible_name(format!("{remove_label} {}", name.to_lowercase())).clicked() {
                 remove = Some(i);
             }
         });
@@ -514,9 +701,9 @@ pub fn string_list_flagged(
 }
 
 /// Kopfzeile einer Seite mit Ein/Aus-Chip rechts neben dem Text.
-pub fn feature_switch(ui: &mut Ui, val: &mut bool, on: &str, off: &str) {
+pub fn feature_switch(ui: &mut Ui, val: &mut bool, name: &str) {
     ui.horizontal(|ui| {
-        let r = toggle_chip(ui, val, on, off);
+        let r = toggle_chip(ui, val, "Enabled", "Disabled").accessible_name(name);
         crate::layout_log::note(ui, || "feature_switch".into(), &r);
     });
     ui.add_space(24.0);
@@ -609,6 +796,193 @@ mod tests {
         let key = format!(" {name}=\"");
         let i = el.find(&key)? + key.len();
         Some(&el[i..i + el[i..].find('"')?])
+    }
+
+    #[test]
+    fn controls_expose_their_labels_states_and_field_errors() {
+        use egui::{
+            accesskit::{Invalid, Live, Toggled},
+            Role,
+        };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut typed = "kept".to_owned();
+        let mut enabled = true;
+        let mut frame = |error| {
+            let output = ctx.run_ui(Default::default(), |ui| {
+                settings_language(ui);
+                heading(ui.label("Settings"), "Settings", 0);
+                field(ui, "Name", Some("Hint"), error, |ui, bad| {
+                    text_edit_hint(ui, &mut typed, "Example", bad, 200.0);
+                });
+                field(ui, "History", None, None, |ui, _| toggle(ui, &mut enabled, "On", "Off"));
+                primary_button(ui, "Apply", false);
+                status_chip(ui, "Installed");
+                if let Some(message) = error {
+                    announce(&ui.label(message));
+                }
+            });
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let node = |role| &tree.nodes.iter().find(|(_, n)| n.role() == role).unwrap().1;
+            let label = |text| tree.nodes.iter().find(|(_, n)| n.role() == Role::Label && n.value() == Some(text)).unwrap().0;
+            assert_eq!(node(Role::Window).language(), Some("en"));
+            assert_eq!(node(Role::Heading).label(), Some("Settings"));
+            assert_eq!(node(Role::TextInput).labelled_by(), &[label("Name")]);
+            assert_eq!(node(Role::TextInput).description(), error.or(Some("Hint")));
+            assert_eq!(node(Role::TextInput).invalid(), error.map(|_| Invalid::True));
+            assert_eq!(node(Role::Switch).labelled_by(), &[label("History")]);
+            assert_eq!(node(Role::Switch).toggled(), Some(Toggled::True));
+            assert_eq!(node(Role::Switch).invalid(), None);
+            assert_eq!(node(Role::Button).label(), Some("Apply"));
+            assert!(node(Role::Button).is_disabled());
+            assert!(tree
+                .nodes
+                .iter()
+                .any(|(_, n)| n.role() == Role::Label && n.value() == Some("Installed") && !n.supports_action(egui::accesskit::Action::Focus)));
+            tree.nodes.iter().filter(|(_, n)| n.live() == Some(Live::Polite)).map(|(id, _)| *id).collect::<Vec<_>>()
+        };
+        let alert = frame(Some("Duplicate"));
+        assert_eq!(alert.len(), 1);
+        assert_eq!(frame(Some("Duplicate")), alert);
+        assert!(frame(None).is_empty());
+        assert_eq!(typed, "kept");
+    }
+
+    #[test]
+    fn repeated_controls_are_named_without_using_typed_content() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut terms = vec!["first".to_string(), "second".to_string()];
+        let mut active = false;
+        let output = ctx.run_ui(Default::default(), |ui| {
+            feature_switch(ui, &mut active, "Vocabulary");
+            string_list_marked(ui, &mut terms, "Add term", "Remove", false, 360.0, Some(1));
+        });
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let named = |name| &tree.nodes.iter().find(|(_, n)| n.label() == Some(name)).unwrap().1;
+        assert_eq!(named("Vocabulary").role(), egui::Role::Switch);
+        assert_eq!(named("Term 1").role(), egui::Role::TextInput);
+        assert_eq!(named("Term 2").invalid(), Some(egui::accesskit::Invalid::True));
+        assert_eq!(named("Remove term 2").role(), egui::Role::Button);
+    }
+
+    #[test]
+    fn download_meter_reports_its_model_and_percentage_without_announcing_each_tick() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let out = ctx.run_ui(Default::default(), |ui| {
+            pixel_meter(ui, "Download example", 0.427);
+        });
+        let tree = out.platform_output.accesskit_update.unwrap();
+        let (_, node) = tree.nodes.iter().find(|(_, n)| n.role() == egui::Role::ProgressIndicator).unwrap();
+        assert_eq!(node.label(), Some("Download example"));
+        assert_eq!((node.min_numeric_value(), node.numeric_value(), node.max_numeric_value()), (Some(0.0), Some(43.0), Some(100.0)));
+        assert_eq!(node.live(), None);
+    }
+
+    #[test]
+    fn closed_combo_describes_the_selection_and_the_field_hint() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let options: [(String, String); 2] = [("de".into(), "German".into()), ("en".into(), "English".into())];
+        for (code, name) in &options {
+            let mut selected: String = code.clone();
+            let out = ctx.run_ui(Default::default(), |ui| {
+                field(ui, "Language", Some("Hint"), None, |ui, error| combo(ui, "language", &mut selected, &options, 300.0, error));
+            });
+            let tree = out.platform_output.accesskit_update.unwrap();
+            let (_, node) = tree.nodes.iter().find(|(_, n)| n.role() == egui::Role::ComboBox).unwrap();
+            assert_eq!(node.description().unwrap(), format!("Selected: {name}. Hint"));
+            assert_eq!(node.is_expanded(), Some(false));
+        }
+    }
+
+    #[test]
+    fn escape_and_keyboard_selection_return_focus_to_the_combo() {
+        use egui::{Event, Key, Role};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut value = "de".to_string();
+        let mut frame = |key: Option<Key>| {
+            let events =
+                key.into_iter().map(|key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }).collect();
+            let out = ctx.run_ui(egui::RawInput { events, focused: true, ..Default::default() }, |ui| {
+                let _ = ui.button("Before");
+                combo(ui, "language", &mut value, &[("de".into(), "German".into()), ("en".into(), "English".into())], 300.0, false);
+                let _ = ui.button("After");
+            });
+            let tree = out.platform_output.accesskit_update.unwrap();
+            let (id, node) = tree.nodes.iter().find(|(_, n)| n.role() == Role::ComboBox).unwrap();
+            let after = tree.nodes.iter().find(|(_, n)| n.label() == Some("After")).unwrap().0;
+            let expected = if value == "de" { "Selected: German." } else { "Selected: English." };
+            assert_eq!(node.description(), Some(expected));
+            (tree.focus == *id, tree.focus == after, node.is_expanded())
+        };
+        frame(None);
+        frame(Some(Key::Tab));
+        frame(Some(Key::Tab));
+        assert_eq!(frame(None), (true, false, Some(false)));
+        frame(Some(Key::Space));
+        assert_eq!(frame(None).2, Some(true));
+        frame(Some(Key::Escape));
+        assert_eq!(frame(None), (true, false, Some(false)));
+        frame(Some(Key::Space));
+        frame(None);
+        frame(Some(Key::Tab));
+        frame(None);
+        frame(Some(Key::Tab));
+        frame(None);
+        frame(Some(Key::Space));
+        assert_eq!(frame(None), (true, false, Some(false)));
+        frame(Some(Key::Tab));
+        assert!(frame(None).1);
+        assert_eq!(value, "en");
+    }
+
+    #[test]
+    fn opacity_accepts_keys_and_screen_reader_actions_and_releases_tab() {
+        use egui::{
+            accesskit::{Action, ActionData, ActionRequest, Role, TreeId},
+            Event, Key,
+        };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut value = 0.5;
+        let mut frame = |event: Option<Event>| {
+            let input = egui::RawInput { focused: true, events: event.into_iter().collect(), ..Default::default() };
+            let output = ctx.run_ui(input, |ui| {
+                slider(ui, "Opacity", &mut value, (0.0, 1.0), 0.05, 320.0);
+                let _ = ui.button("Next");
+            });
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let (id, node) = tree.nodes.into_iter().find(|(_, n)| n.role() == Role::Slider).unwrap();
+            assert_eq!(node.label(), Some("Opacity"));
+            assert_eq!(node.numeric_value_step(), Some(0.05));
+            assert_eq!(node.numeric_value(), Some(value));
+            (id, tree.focus == id, (value * 100.0).round() as i32)
+        };
+        let key = |key| Some(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
+        let (id, _, _) = frame(None);
+        let set = |v| {
+            Some(Event::AccessKitActionRequest(ActionRequest {
+                action: Action::SetValue,
+                target_tree: TreeId::ROOT,
+                target_node: id,
+                data: Some(ActionData::NumericValue(v)),
+            }))
+        };
+        frame(key(Key::Tab));
+        assert_eq!(frame(None), (id, true, 50));
+        assert_eq!(frame(key(Key::ArrowRight)), (id, true, 55));
+        assert_eq!(frame(key(Key::ArrowDown)), (id, true, 50));
+        assert_eq!(frame(key(Key::End)), (id, true, 100));
+        assert_eq!(frame(key(Key::ArrowUp)), (id, true, 100));
+        assert_eq!(frame(key(Key::Home)), (id, true, 0));
+        assert_eq!(frame(key(Key::Tab)), (id, false, 0));
+        assert_eq!(frame(key(Key::ArrowLeft)).2, 0);
+        assert_eq!(frame(set(0.57)).2, 55);
+        assert_eq!(frame(set(f64::NAN)).2, 55);
+        assert_eq!(frame(set(2.0)).2, 100);
     }
 
     #[test]

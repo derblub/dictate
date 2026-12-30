@@ -34,7 +34,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     page_header(ui, "History", "What you dictated, kept on this computer only.");
     let e_max = app.err("history.max_entries");
     let e_days = app.err("history.retention_days");
-    feature_switch(ui, &mut app.edited.features.history, "Enabled", "Disabled");
+    feature_switch(ui, &mut app.edited.features.history, "History");
 
     if !app.edited.features.history {
         ui.add(egui::Label::new(secondary("History is off. Nothing is saved. Enable it and press Apply to keep new dictations; they stay on this computer for the days set below, in a file only you can read.")).wrap());
@@ -71,7 +71,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         // Suche: läuft im Daemon, der Suchbegriff wird nirgends gespeichert oder geloggt
         let mut search = false;
         ui.horizontal(|ui| {
-            let r = text_edit_hint(ui, &mut app.history_query, "Search what you dictated", false, 320.0);
+            let r = text_edit_hint(ui, &mut app.history_query, "Search what you dictated", false, 320.0).accessible_name("Search what you dictated");
             layout_log::note(ui, || "history.search".into(), &r);
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 search = true;
@@ -109,28 +109,33 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         let raw = app.history_show == "raw";
         for (i, e) in app.history.iter().enumerate() {
             hairline(ui);
-            ui.horizontal_top(|ui| {
+            let time = e.ts.replace('T', " ").chars().take(16).collect::<String>();
+            let row = ui.horizontal_top(|ui| {
                 cell(ui, egui::vec2(120.0, 24.0), egui::Layout::top_down(egui::Align::LEFT), |ui| {
                     ui.add_space(6.0);
-                    ui.label(small(e.ts.replace('T', " ").chars().take(16).collect::<String>()));
+                    metadata(ui, small(&time));
                     if !e.app.is_empty() {
-                        ui.label(mono(&e.app));
+                        metadata(ui, mono(&e.app));
                     }
                 });
                 cell(ui, egui::vec2(400.0, 24.0), egui::Layout::top_down(egui::Align::LEFT), |ui| {
                     ui.add_space(6.0);
-                    ui.add(egui::Label::new(body(if raw { &e.raw } else { &e.text })).wrap());
+                    entry_text(ui, i + 1, &time, &e.app, if raw { &e.raw } else { &e.text });
                     ui.add_space(6.0);
                 });
-                if link_button(ui, "Copy").clicked() {
+                if entry_action(ui, "Copy", i + 1).clicked() {
                     copy = Some(if raw { e.raw.clone() } else { e.text.clone() });
                 }
-                let d = link_button(ui, "Delete");
+                let d = entry_action(ui, "Delete", i + 1);
                 layout_log::note(ui, || format!("history.delete[{i}]"), &d);
                 if d.clicked() && !e.id.is_empty() {
                     delete = Some(e.id.clone());
                 }
+                ui.unique_id()
             });
+            if !ui.is_rect_visible(row.response.rect) {
+                ui.ctx().accesskit_node_builder(row.inner, |node| node.set_hidden());
+            }
         }
         hairline(ui);
         if let Some(t) = copy {
@@ -142,9 +147,56 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     });
 }
 
+// The entry itself supplies the timestamp and application as a single accessible name.
+fn metadata(ui: &mut Ui, text: egui::RichText) {
+    let r = ui.label(text);
+    ui.ctx().accesskit_node_builder(r.id, |node| {
+        node.clear_value();
+        node.set_hidden();
+    });
+}
+
+fn entry_action(ui: &mut Ui, action: &str, number: usize) -> egui::Response {
+    let r = link_button(ui, action);
+    if ui.is_rect_visible(r.rect) {
+        r.accessible_name(format!("{action} history entry {number}"))
+    } else {
+        ui.ctx().accesskit_node_builder(r.id, |node| {
+            node.clear_label();
+            node.set_hidden();
+        });
+        r
+    }
+}
+
+fn entry_text(ui: &mut Ui, number: usize, time: &str, app: &str, content: &str) {
+    // Keep every row in the keyboard order so Reveal can scroll it into view.
+    let (pos, galley, r) = egui::Label::new(body(content)).wrap().sense(egui::Sense::click()).layout_in_ui(ui);
+    if !ui.is_rect_visible(r.rect) {
+        ui.ctx().accesskit_node_builder(r.id, |node| node.set_hidden());
+        return;
+    }
+    if r.clicked() || r.drag_started() {
+        r.request_focus();
+    }
+    let name = format!("History entry {number}, {time} {app}");
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name.trim_end()));
+    if r.has_focus() {
+        ui.ctx().accesskit_node_builder(r.id, |node| node.set_description(content));
+        ui.painter().rect_stroke(r.rect.expand(2.0), CONTROL, egui::Stroke::new(2.0, th().accent), egui::StrokeKind::Outside);
+    }
+    // egui also emits text runs for selectable labels. Only the focused entry needs them.
+    if ui.style().interaction.selectable_labels && (r.has_focus() || !ui.ctx().has_accesskit_node(r.id)) {
+        egui::text_selection::LabelSelectionState::label_text_selection(ui, &r, pos, galley, th().text, egui::Stroke::NONE);
+    } else {
+        ui.painter().galley(pos, galley, th().text);
+    }
+}
+
 fn history_error(app: &App, ui: &mut Ui) {
     if let Some(m) = &app.history_error {
         let r = ui.add(egui::Label::new(text(m, Size::Small, egui::FontFamily::Proportional, th().error)).wrap());
+        announce(&r);
         layout_log::note(ui, || "history.error".into(), &r);
         ui.add_space(8.0);
     }

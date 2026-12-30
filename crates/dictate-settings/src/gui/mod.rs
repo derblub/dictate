@@ -1133,6 +1133,7 @@ impl eframe::App for App {
 impl App {
     fn draw(&mut self, ui: &mut egui::Ui) {
         use egui::{Frame, Margin, Panel};
+        settings_language(ui);
         Panel::left("sidebar")
             .exact_size(240.0)
             .resizable(false)
@@ -1156,7 +1157,7 @@ impl App {
                     // next to the first line
                     ui.vertical(|ui| {
                         ui.add_space(6.0);
-                        pixel(ui, 8.0, th().error);
+                        pixel(ui, 8.0, th().error_stroke);
                     });
                     messages(ui, why.clone(), |ui| {
                         let text = ui.add(egui::Label::new(body(why)).wrap());
@@ -1180,6 +1181,10 @@ impl App {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     // not `set_max_width(720.0)`: in a narrower window that makes the page wider than its place
                     ui.set_width(ui.available_width().min(720.0));
+                    ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                        node.set_role(egui::Role::TabPanel);
+                        node.set_label(self.page.label());
+                    });
                     self.page_content(ui);
                     self.reveal.show(ui, bar);
                     ui.add_space(24.0);
@@ -1216,8 +1221,16 @@ impl App {
         ui.spacing_mut().item_spacing.y = 2.0;
         let mut go = None;
         // in a low window the pages scroll, and the line with the state of the daemon keeps its place below them
-        let height = (ui.available_height() - 36.0).max(40.0);
+        let (c, label) = if self.online {
+            (th().accent, format!("{} {}", "Daemon running", if self.daemon_state.is_empty() { String::new() } else { format!("({})", self.daemon_state) }))
+        } else {
+            (th().soft, "Daemon stopped".to_string())
+        };
+        let label = label.trim().to_owned();
+        let status = ui.painter().layout(label.clone(), egui::FontId::proportional(Size::Small.px()), th().soft, ui.available_width() - 48.0);
+        let height = (ui.available_height() - (status.size().y + 6.0).max(36.0)).max(40.0);
         egui::ScrollArea::vertical().id_salt("nav").max_height(height).auto_shrink([false, true]).show(ui, |ui| {
+            tab_list(ui);
             for p in Page::ALL {
                 let item = sidebar_item(ui, p.label(), self.page == p);
                 layout_log::note(ui, || format!("nav:{}", p.arg()), &item);
@@ -1236,19 +1249,13 @@ impl App {
             self.goto(p);
         }
         ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+            // The bottom-up layout needs the full height before it places the horizontal row.
+            ui.spacing_mut().interact_size.y = status.size().y.max(ui.spacing().interact_size.y);
             ui.horizontal(|ui| {
                 ui.add_space(24.0);
-                let (c, label) = if self.online {
-                    (
-                        th().accent,
-                        format!("{} {}", "Daemon running", if self.daemon_state.is_empty() { String::new() } else { format!("({})", self.daemon_state) }),
-                    )
-                } else {
-                    (th().soft, "Daemon stopped".to_string())
-                };
                 ui.add_space(0.0);
                 pixel(ui, 8.0, c);
-                ui.label(small(label.trim().to_string()));
+                announce(&ui.add(egui::Label::new(small(label)).wrap()));
             });
         });
     }
@@ -1258,6 +1265,7 @@ impl App {
         if let (Status::Err(m), true) = (&self.status, self.loaded) {
             messages(ui, m, |ui| {
                 let r = ui.add(egui::Label::new(text(m, Size::Small, egui::FontFamily::Proportional, th().error)).wrap());
+                announce(&r);
                 layout_log::note(ui, || "status.error".into(), &r);
             });
             ui.add_space(8.0);
@@ -1279,11 +1287,11 @@ impl App {
                 Status::Err(_) => {}
                 Status::Ok(m) if !dirty => {
                     pixel(ui, 8.0, th().accent);
-                    ui.label(small(m));
+                    announce(&ui.label(small(m)));
                 }
                 _ if dirty => {
                     pixel(ui, 8.0, th().soft);
-                    ui.label(small("Unsaved changes"));
+                    announce(&ui.label(small("Unsaved changes")));
                 }
                 _ => {}
             }
@@ -1325,8 +1333,12 @@ impl App {
 /// Seitenleisten-Eintrag wie `.dp-row` im Panel von `dictate-ui`: Zeile 40 px, 12 px eingerückt, Ecken 8; aktiv und
 /// beim Hover Akzent 16 % darunter und Text statt Nebentext, aktiv dazu ein 7-px-Akzentpixel vor dem Text.
 fn sidebar_item(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
-    let (cell, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::click());
+    // Keep the text between the marker and the right inset, including at double font size.
+    let width = ui.available_width();
+    let title = ui.painter().layout(label.to_owned(), egui::FontId::proportional(Size::Body.px()), th().soft, (width - 55.0).max(1.0));
+    let (cell, resp) = ui.allocate_exact_size(egui::vec2(width, (title.size().y + 4.0).max(40.0)), egui::Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    tab_state(&resp, label, active);
     let rect = cell.shrink2(egui::vec2(12.0, 0.0));
     let t = th();
     let p = ui.painter();
@@ -1340,7 +1352,7 @@ fn sidebar_item(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response 
         p.rect_filled(px, egui::CornerRadius::same(1), t.accent);
     }
     let color = if hot { t.text } else { t.soft };
-    p.text(egui::pos2(x + 19.0, rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::new(Size::Body.px(), egui::FontFamily::Proportional), color);
+    p.galley_with_override_text_color(egui::pos2(x + 19.0, rect.center().y - title.size().y / 2.0), title, color);
     if resp.has_focus() {
         p.rect_stroke(rect, CONTROL, egui::Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
     }
@@ -1874,6 +1886,103 @@ mod tests {
         (dir, app)
     }
 
+    #[test]
+    fn history_exposes_only_the_focused_entry_as_tab_scrolls() {
+        let (_dir, mut app) = small_window(Page::History);
+        app.ctx.enable_accesskit();
+        app.online = true;
+        app.edited.features.history = true;
+        app.history = (1..=12)
+            .map(|i| HistoryEntry {
+                id: i.to_string(),
+                ts: "2026-01-02T03:04".into(),
+                app: format!("Editor-{i:02}"),
+                text: format!("Example-{i:02}"),
+                raw: format!("Original-{i:02}"),
+            })
+            .collect();
+        let tree = |app: &mut App| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(820.0, 560.0))),
+                focused: true,
+                ..Default::default()
+            };
+            app.ctx.clone().run_ui(input, |ui| app.draw(ui)).platform_output.accesskit_update.unwrap()
+        };
+        settle(&mut app);
+        let first = format!("{:?}", tree(&mut app));
+        assert!(!first.contains("Example-") && !first.contains("Original-") && !first.contains("Editor-12"));
+        let mut read = Vec::new();
+        for _ in 0..80 {
+            frame(&mut app, vec![egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+            settle(&mut app);
+            let update = tree(&mut app);
+            let Some((_, focus)) = update.nodes.iter().find(|(id, _)| *id == update.focus) else { continue };
+            if !focus.label().is_some_and(|l| l.starts_with("History entry ")) {
+                let exposed = format!("{update:?}");
+                assert!(!exposed.contains("Example-") && !exposed.contains("Original-"));
+                continue;
+            }
+            let number = read.len() + 1;
+            assert!(focus.label().unwrap().ends_with(&format!("2026-01-02 03:04 Editor-{number:02}")));
+            assert_eq!(focus.description().unwrap(), format!("Example-{number:02}"));
+            let exposed = format!("{update:?}");
+            // The focused row may have both a description and a selectable text run.
+            assert!(!exposed.replace(&format!("Example-{number:02}"), "").contains("Example-"));
+            assert!(!exposed.contains("Original-"));
+            read.push(number);
+            if number == app.history.len() {
+                app.history_show = "raw".into();
+                let raw = format!("{:?}", tree(&mut app));
+                assert!(raw.contains("Original-12") && !raw.contains("Example-") && !raw.contains("Editor-01"));
+                break;
+            }
+        }
+        assert_eq!(read.len(), app.history.len());
+    }
+
+    #[test]
+    fn sidebar_reserves_space_for_wrapped_titles_and_status() {
+        let (_dir, mut app) = small_window(Page::Commands);
+        app.online = true;
+        app.daemon_state = "waiting for the next command ".repeat(2);
+        let shapes = settle(&mut app);
+        let status = shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("Daemon running") => Some(t),
+                _ => None,
+            })
+            .expect("daemon status");
+        assert!(status.galley.rows.len() > 1);
+        let bounds = status.visual_bounding_rect();
+        assert!(bounds.right() <= 240.0 && bounds.bottom() <= 540.0, "{bounds:?}");
+        let _ = app.ctx.run_ui(Default::default(), |ui| {
+            ui.set_width(240.0);
+            let item = sidebar_item(ui, &"Voice commands ".repeat(5), true);
+            assert!(item.rect.height() > 40.0);
+        });
+    }
+
+    #[test]
+    fn every_page_has_a_named_tab_with_its_selection_state() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let output = ctx.run_ui(Default::default(), |ui| {
+            tab_list(ui);
+            for page in Page::ALL {
+                sidebar_item(ui, page.label(), page == Page::Audio);
+            }
+        });
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let tabs: Vec<_> = tree.nodes.iter().filter(|(_, n)| n.role() == egui::Role::Tab).map(|(_, n)| (n.label(), n.is_selected())).collect();
+        // The flat update comes from an IdMap. Its iteration order is independent of the tab order.
+        assert_eq!(tabs.len(), Page::ALL.len());
+        for page in Page::ALL {
+            assert!(tabs.contains(&(Some(page.label()), Some(page == Page::Audio))), "{}", page.label());
+        }
+    }
+
     /// The way out stands at the end of a message, so the line at the bottom shows all of it, also in the smallest window, and the buttons
     /// stay in the window.
     #[test]
@@ -2013,7 +2122,7 @@ mod tests {
                 _ => None,
             };
             let red = |s: &egui::Shape| match s {
-                egui::Shape::Rect(r) if r.stroke.color == th().error => Some(r.rect),
+                egui::Shape::Rect(r) if r.stroke.color == th().error_stroke => Some(r.rect),
                 _ => None,
             };
             let seen = on_the_page(&app, &shapes, if framed { &red } else { &message });

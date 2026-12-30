@@ -8,6 +8,7 @@ für den YaRN-Hinweis in ggml. Unverändert geladen am 23.11.2026 (aktualisierte
 | Ordner | Pakete | Quelle |
 |---|---|---|
 | `accesskit-0.25.2` | accesskit 0.25.2 | github.com/AccessKit/accesskit, Commit `f3026222559c7f5f46d8f25cb7404de68eb149f0`: `LICENSE-APACHE`, `LICENSE-MIT`, `LICENSE.chromium` |
+| `accesskit-0.25.2` | accesskit_atspi_common 0.21.2, accesskit_consumer 0.39.3, accesskit_unix 0.24.2, accesskit_winit 0.34.3 | github.com/AccessKit/accesskit, commit `6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8` (same three files, byte for byte) |
 | `egui-0.38.0` | ecolor, eframe, egui, egui-wgpu, egui-winit, egui_glow, emath, epaint 0.38.0 | github.com/emilk/egui, Commit `21a8dcf42b84f2e8cbdcfd8b2b414488535d0d67` (Release `0.38.0`): `LICENSE-APACHE`, `LICENSE-MIT` |
 | `gl-0.14.0` | gl 0.14.0 | github.com/brendanzab/gl-rs, Commit `ea503e8d5fb6d73c6030e6191ce738cd3bf3433e` (Tag `gl-v0.14.0`): `LICENSE` |
 | `gtk4-layer-shell-0.9.0` | gtk4-layer-shell 0.9.0 | github.com/pentamassiv/gtk4-layer-shell-gir, Commit `c9ff4ba89735403e343c3503caf99e2dccdf4e16`: `LICENSE` |
