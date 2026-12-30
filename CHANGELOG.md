@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Support for niri 26.12. You can update dictate while a niri 26.04 session is still running.
 - Settings › Model now lets you opt into automatic Parakeet fp32 downloads (2.3 GiB). The default is off,
   including for existing installations. You can still download fp32 manually and use installed models.
 - The command palette finds Settings › Tools by its name and by Text actions, Command palette and Diagnosis.

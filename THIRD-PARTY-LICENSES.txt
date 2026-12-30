@@ -805,7 +805,7 @@ from crates.io.
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/rust-ndarray/ndarray
-  niri-ipc 26.4.0
+  niri-ipc 26.12.0
     License: GPL-3.0-or-later
     Source: https://github.com/niri-wm/niri
     Note: same license as dictate, full text in LICENSE
@@ -1034,15 +1034,15 @@ from crates.io.
     License: Apache-2.0 OR GPL-2.0-only
     Used under: Apache-2.0
     Source: https://github.com/Voultapher/self_cell
-  serde 1.0.229
+  serde 1.0.230
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/serde-rs/serde
-  serde_core 1.0.229
+  serde_core 1.0.230
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/serde-rs/serde
-  serde_derive 1.0.229
+  serde_derive 1.0.230
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/serde-rs/serde
@@ -1520,9 +1520,9 @@ Used by:
   proc-macro2 1.0.107: LICENSE-APACHE
   quote 1.0.47: LICENSE-APACHE
   rustc-hash 2.1.3: LICENSE-APACHE
-  serde 1.0.229: LICENSE-APACHE
-  serde_core 1.0.229: LICENSE-APACHE
-  serde_derive 1.0.229: LICENSE-APACHE
+  serde 1.0.230: LICENSE-APACHE
+  serde_core 1.0.230: LICENSE-APACHE
+  serde_derive 1.0.230: LICENSE-APACHE
   serde_json 1.0.157: LICENSE-APACHE
   serde_path_to_error 0.1.20: LICENSE-APACHE
   serde_repr 0.1.21: LICENSE-APACHE
@@ -1758,9 +1758,9 @@ Used by:
   rustc-hash 2.1.3: LICENSE-MIT
   rustix 0.38.44: LICENSE-MIT
   rustix 1.1.6: LICENSE-MIT
-  serde 1.0.229: LICENSE-MIT
-  serde_core 1.0.229: LICENSE-MIT
-  serde_derive 1.0.229: LICENSE-MIT
+  serde 1.0.230: LICENSE-MIT
+  serde_core 1.0.230: LICENSE-MIT
+  serde_derive 1.0.230: LICENSE-MIT
   serde_json 1.0.157: LICENSE-MIT
   serde_path_to_error 0.1.20: LICENSE-MIT
   serde_repr 0.1.21: LICENSE-MIT

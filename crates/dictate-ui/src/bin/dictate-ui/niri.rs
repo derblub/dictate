@@ -133,7 +133,7 @@ impl FocusWatch {
     }
 }
 
-/// niri v26.04 allocates mapped IDs from a process-wide u64 counter
+/// niri 26.04 and 26.12 allocate mapped window IDs from a process-wide u64 counter
 /// (src/window/mapped.rs, src/utils/id.rs). Keep the original request socket
 /// for undo: handle_client in src/ipc/server.rs accepts repeated queries.
 pub struct FocusSession(UnixStream);
@@ -268,6 +268,32 @@ mod tests {
             line
         });
         (TestPath { path, _dir: dir }, h)
+    }
+
+    // Nested niri recordings: Outputs, the snapshot window wrapped as a FocusedWindow reply,
+    // then the initial event stream after Handled. Window metadata is synthetic.
+    #[test]
+    fn focus_watch_accepts_both_niri_snapshots_and_rejects_intervening_focus_changes() {
+        for recording in [include_str!("../../../../../tests/fixtures/niri/26.04.ndjson"), include_str!("../../../../../tests/fixtures/niri/26.12.ndjson")] {
+            let (outputs, rest) = recording.split_once('\n').unwrap();
+            let (focus, events) = rest.split_once('\n').unwrap();
+            let Ok(Response::Outputs(outputs)) = serde_json::from_str::<niri_ipc::Reply>(outputs).unwrap() else { panic!("expected Outputs") };
+            assert_eq!(outputs["winit"].logical.as_ref().unwrap().height, 1329);
+
+            for (extra, expected) in [("", Some(2)), (r#"{"WindowFocusChanged":{"id":null}}"#, None)] {
+                let (client, mut server) = UnixStream::pair().unwrap();
+                writeln!(server, "{focus}").unwrap();
+                let session = FocusSession(client);
+                let (stream, mut sender) = UnixStream::pair().unwrap();
+                stream.set_nonblocking(true).unwrap();
+                sender.write_all(events.as_bytes()).unwrap();
+                if !extra.is_empty() {
+                    writeln!(sender, "{extra}").unwrap();
+                }
+                let watch = FocusWatch(BufReader::new(stream));
+                assert_eq!(watch.confirmed(2, &session), expected);
+            }
+        }
     }
 
     #[test]

@@ -41,9 +41,9 @@ gtk4-layer-shell = { version = "0.9.0", features = ["v1_3"] }
 async-channel = "2"
 # Text output of dictate-ui (W2): own Wayland connection in the output thread for the virtual keyboard
 # (zwp_virtual_keyboard_v1), the input method (zwp_input_method_v2) and the clipboard (ext_data_control_v1); versions as
-# in spikes S2/S3 (they are in the lock file through eframe/winit anyway). niri-ipc pinned exactly to the niri version
-# (as niri-coach): focused window for terminal detection and profile
-niri-ipc = "=26.4.0"
+# in spikes S2/S3 (they are in the lock file through eframe/winit anyway). Pin niri-ipc to 26.12 and keep
+# focus queries and events compatible with running 26.04 sessions.
+niri-ipc = "=26.12.0"
 wayland-client = "=0.31.15"
 wayland-protocols = { version = "=0.32.13", features = ["client", "staging"] }
 wayland-protocols-misc = { version = "=0.3.12", features = ["client"] }

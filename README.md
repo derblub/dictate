@@ -113,7 +113,8 @@ a dictation tool, though, not a replacement for full voice control of the deskto
 
 ## Requirements
 
-- Linux with the [niri](https://github.com/niri-wm/niri) Wayland compositor
+- Linux with the [niri](https://github.com/niri-wm/niri) 26.12 Wayland compositor. An existing 26.04 session
+  keeps working until you log out.
 - **For Whisper (package `dictate`):** an NVIDIA GPU with the CUDA toolkit (dictate is built against CUDA; it does not
   ship any NVIDIA libraries)
 - **For Parakeet (package `dictate-cpu`):** no GPU, CUDA or NVIDIA driver, only about 1.7 GB of free RAM and a CPU that

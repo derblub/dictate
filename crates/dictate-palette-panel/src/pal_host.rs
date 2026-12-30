@@ -336,8 +336,8 @@ mod tests {
         let cases = [
             (NiriOp::FocusWindow(5), r#"{"Action":{"FocusWindow":{"id":5}}}"#),
             (NiriOp::CloseWindow(5), r#"{"Action":{"CloseWindow":{"id":5}}}"#),
-            (NiriOp::FocusWorkspace(77), r#"{"Action":{"FocusWorkspace":{"reference":{"Id":77}}}}"#),
-            (NiriOp::FocusWorkspacePrevious, r#"{"Action":{"FocusWorkspacePrevious":{}}}"#),
+            (NiriOp::FocusWorkspace(77), r#"{"Action":{"FocusWorkspace":{"reference":{"Id":77},"skip_animation":false}}}"#),
+            (NiriOp::FocusWorkspacePrevious, r#"{"Action":{"FocusWorkspacePrevious":{"skip_animation":false}}}"#),
             (
                 NiriOp::MoveWindowToWorkspace { window: 5, workspace: 77 },
                 r#"{"Action":{"MoveWindowToWorkspace":{"window_id":5,"reference":{"Id":77},"focus":false}}}"#,
@@ -347,9 +347,12 @@ mod tests {
             (NiriOp::Maximize(5), r#"{"Action":{"MaximizeWindowToEdges":{"id":5}}}"#),
             (NiriOp::SetColumnDisplay(ColumnDisplay::Tabbed), r#"{"Action":{"SetColumnDisplay":{"display":"Tabbed"}}}"#),
             (NiriOp::SetColumnDisplay(ColumnDisplay::Normal), r#"{"Action":{"SetColumnDisplay":{"display":"Normal"}}}"#),
-            (NiriOp::ScreenshotArea, r#"{"Action":{"Screenshot":{"show_pointer":true,"path":null}}}"#),
-            (NiriOp::ScreenshotScreen, r#"{"Action":{"ScreenshotScreen":{"write_to_disk":true,"show_pointer":true,"path":null}}}"#),
-            (NiriOp::ScreenshotWindow(5), r#"{"Action":{"ScreenshotWindow":{"id":5,"write_to_disk":true,"show_pointer":true,"path":null}}}"#),
+            (NiriOp::ScreenshotArea, r#"{"Action":{"Screenshot":{"show_pointer":true,"send_notification":true,"path":null}}}"#),
+            (NiriOp::ScreenshotScreen, r#"{"Action":{"ScreenshotScreen":{"write_to_disk":true,"show_pointer":true,"send_notification":true,"path":null}}}"#),
+            (
+                NiriOp::ScreenshotWindow(5),
+                r#"{"Action":{"ScreenshotWindow":{"id":5,"write_to_disk":true,"show_pointer":true,"send_notification":true,"path":null}}}"#,
+            ),
             (NiriOp::Quit, r#"{"Action":{"Quit":{"skip_confirmation":true}}}"#),
         ];
         let (p, h) = fake_niri("ops", vec![HANDLED.to_string(); cases.len()]);

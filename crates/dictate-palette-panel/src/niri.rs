@@ -265,8 +265,8 @@ fn action_of(op: NiriOp) -> Action {
     match op {
         NiriOp::FocusWindow(id) => Action::FocusWindow { id },
         NiriOp::CloseWindow(id) => Action::CloseWindow { id: Some(id) },
-        NiriOp::FocusWorkspace(id) => Action::FocusWorkspace { reference: WorkspaceReferenceArg::Id(id) },
-        NiriOp::FocusWorkspacePrevious => Action::FocusWorkspacePrevious {},
+        NiriOp::FocusWorkspace(id) => Action::FocusWorkspace { reference: WorkspaceReferenceArg::Id(id), skip_animation: false },
+        NiriOp::FocusWorkspacePrevious => Action::FocusWorkspacePrevious { skip_animation: false },
         NiriOp::MoveWindowToWorkspace { window, workspace } => {
             Action::MoveWindowToWorkspace { window_id: Some(window), reference: WorkspaceReferenceArg::Id(workspace), focus: false }
         }
@@ -279,9 +279,9 @@ fn action_of(op: NiriOp) -> Action {
                 ColumnDisplay::Tabbed => niri_ipc::ColumnDisplay::Tabbed,
             },
         },
-        NiriOp::ScreenshotArea => Action::Screenshot { show_pointer: true, path: None },
-        NiriOp::ScreenshotScreen => Action::ScreenshotScreen { write_to_disk: true, show_pointer: true, path: None },
-        NiriOp::ScreenshotWindow(id) => Action::ScreenshotWindow { id: Some(id), write_to_disk: true, show_pointer: true, path: None },
+        NiriOp::ScreenshotArea => Action::Screenshot { show_pointer: true, send_notification: true, path: None },
+        NiriOp::ScreenshotScreen => Action::ScreenshotScreen { write_to_disk: true, show_pointer: true, send_notification: true, path: None },
+        NiriOp::ScreenshotWindow(id) => Action::ScreenshotWindow { id: Some(id), write_to_disk: true, show_pointer: true, send_notification: true, path: None },
         NiriOp::Quit => Action::Quit { skip_confirmation: true },
     }
 }
