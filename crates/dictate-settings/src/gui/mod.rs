@@ -1919,13 +1919,16 @@ mod tests {
             let update = tree(&mut app);
             let Some((_, focus)) = update.nodes.iter().find(|(id, _)| *id == update.focus) else { continue };
             if !focus.label().is_some_and(|l| l.starts_with("History entry ")) {
+                let exposed = format!("{update:?}");
+                assert!(!exposed.contains("Example-") && !exposed.contains("Original-"));
                 continue;
             }
             let number = read.len() + 1;
             assert!(focus.label().unwrap().ends_with(&format!("2026-01-02 03:04 Editor-{number:02}")));
             assert_eq!(focus.description().unwrap(), format!("Example-{number:02}"));
             let exposed = format!("{update:?}");
-            assert_eq!(exposed.matches("Example-").count(), 1);
+            // The focused row may have both a description and a selectable text run.
+            assert!(!exposed.replace(&format!("Example-{number:02}"), "").contains("Example-"));
             assert!(!exposed.contains("Original-"));
             read.push(number);
             if number == app.history.len() {

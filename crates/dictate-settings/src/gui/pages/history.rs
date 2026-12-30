@@ -176,7 +176,7 @@ fn entry_text(ui: &mut Ui, number: usize, time: &str, app: &str, content: &str) 
         ui.ctx().accesskit_node_builder(r.id, |node| node.set_hidden());
         return;
     }
-    if r.clicked() {
+    if r.clicked() || r.drag_started() {
         r.request_focus();
     }
     let name = format!("History entry {number}, {time} {app}");
@@ -185,7 +185,8 @@ fn entry_text(ui: &mut Ui, number: usize, time: &str, app: &str, content: &str) 
         ui.ctx().accesskit_node_builder(r.id, |node| node.set_description(content));
         ui.painter().rect_stroke(r.rect.expand(2.0), CONTROL, egui::Stroke::new(2.0, th().accent), egui::StrokeKind::Outside);
     }
-    if ui.style().interaction.selectable_labels {
+    // egui also emits text runs for selectable labels. Only the focused entry needs them.
+    if ui.style().interaction.selectable_labels && (r.has_focus() || !ui.ctx().has_accesskit_node(r.id)) {
         egui::text_selection::LabelSelectionState::label_text_selection(ui, &r, pos, galley, th().text, egui::Stroke::NONE);
     } else {
         ui.painter().galley(pos, galley, th().text);
