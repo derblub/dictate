@@ -689,7 +689,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         }
                         _ => match action {
                             RowAction::Installed => {
-                                chip(ui, "Installed", true);
+                                status_chip(ui, "Installed");
                             }
                             RowAction::Download | RowAction::Redownload | RowAction::DownloadFp32 => {
                                 let label = match action {

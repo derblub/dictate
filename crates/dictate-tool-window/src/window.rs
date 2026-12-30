@@ -480,8 +480,10 @@ impl App {
         if let Some(own) = &self.state.own {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
+                tab_list(ui);
                 for (tab, label, id) in [(Tab::Own, own.label(), "tab.own"), (Tab::Ai, "AI", "tab.ai")] {
                     let r = chip(ui, label, self.state.tab == tab);
+                    tab_state(&r, label, self.state.tab == tab);
                     note(ui, id, &r);
                     if r.clicked() {
                         self.state.tab = tab;
@@ -514,6 +516,7 @@ impl App {
     fn messages(&mut self, ui: &mut Ui, failed: Option<String>, notices: Vec<String>) {
         if let Some(m) = failed {
             let r = ui.add(egui::Label::new(text(m, Size::Small, FontFamily::Proportional, th().error)).wrap());
+            announce(&r);
             note(ui, "status.error", &r);
             ui.add_space(8.0);
         }
@@ -536,6 +539,7 @@ impl App {
         }
         for m in notices {
             let r = ui.add(egui::Label::new(text(m, Size::Small, FontFamily::Proportional, th().error)).wrap());
+            announce(&r);
             note(ui, "notice", &r);
             ui.add_space(12.0);
         }
@@ -564,8 +568,8 @@ impl App {
                 self.state.revert();
             }
             match &self.state.status {
-                Status::Ok(m) if !dirty => drop(ui.label(small(m))),
-                _ if dirty => drop(ui.label(small("Unsaved changes"))),
+                Status::Ok(m) if !dirty => announce(&ui.label(small(m))),
+                _ if dirty => announce(&ui.label(small("Unsaved changes"))),
                 _ => {}
             }
         });
@@ -586,6 +590,7 @@ impl eframe::App for App {
 
     /// The page is drawn before the bar, so that the Tab key goes through the fields first and ends at the buttons.
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        settings_language(ui);
         if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)) {
             self.save();
         }
@@ -600,6 +605,7 @@ impl eframe::App for App {
         };
         ui.scope_builder(area("page", full.top() + 24.0, split), |ui| {
             ui.set_clip_rect(ui.max_rect().expand2(vec2(side, 0.0)));
+            ui.ctx().accesskit_node_builder(ui.unique_id(), |node| node.set_role(egui::Role::Main));
             // each page keeps its own place
             egui::ScrollArea::vertical().id_salt(self.state.tab).auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_max_width(ui.available_width().min(720.0));

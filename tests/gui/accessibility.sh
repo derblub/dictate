@@ -13,9 +13,11 @@ nested_spawn logind env DBUS_SESSION_BUS_ADDRESS="$DBUS_SYSTEM_BUS_ADDRESS" FAKE
 nested_wait 5 grep -q ready "$T/logind.log" || exit 1
 nested_private_bus session || exit 1
 export DBUS_SESSION_BUS_ADDRESS="$NESTED_PRIVATE_BUS_ADDR"
-nested_spawn bridge /usr/lib/at-spi-bus-launcher --launch-immediately --a11y=1
+nested_spawn bridge env ATSPI_DBUS_IMPLEMENTATION=dbus-daemon /usr/lib/at-spi-bus-launcher
 private_bridge() {
-    gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus --method org.a11y.Bus.GetAddress | grep -Fq "unix:path=$NESTED_RT/"
+    local bus=(gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus --method)
+    "${bus[@]}" org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled '<true>' || return 1
+    "${bus[@]}" org.a11y.Bus.GetAddress | grep -Fq "unix:path=$NESTED_RT/"
 }
 nested_wait 5 private_bridge || { echo "FAIL  no private AT-SPI bus"; exit 1; }
 gui_start -- "$1" --page general || exit 1

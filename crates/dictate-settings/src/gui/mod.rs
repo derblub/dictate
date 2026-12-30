@@ -1133,6 +1133,7 @@ impl eframe::App for App {
 impl App {
     fn draw(&mut self, ui: &mut egui::Ui) {
         use egui::{Frame, Margin, Panel};
+        settings_language(ui);
         Panel::left("sidebar")
             .exact_size(240.0)
             .resizable(false)
@@ -1180,6 +1181,10 @@ impl App {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     // not `set_max_width(720.0)`: in a narrower window that makes the page wider than its place
                     ui.set_width(ui.available_width().min(720.0));
+                    ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                        node.set_role(egui::Role::TabPanel);
+                        node.set_label(self.page.label());
+                    });
                     self.page_content(ui);
                     self.reveal.show(ui, bar);
                     ui.add_space(24.0);
@@ -1218,6 +1223,7 @@ impl App {
         // in a low window the pages scroll, and the line with the state of the daemon keeps its place below them
         let height = (ui.available_height() - 36.0).max(40.0);
         egui::ScrollArea::vertical().id_salt("nav").max_height(height).auto_shrink([false, true]).show(ui, |ui| {
+            tab_list(ui);
             for p in Page::ALL {
                 let item = sidebar_item(ui, p.label(), self.page == p);
                 layout_log::note(ui, || format!("nav:{}", p.arg()), &item);
@@ -1248,7 +1254,7 @@ impl App {
                 };
                 ui.add_space(0.0);
                 pixel(ui, 8.0, c);
-                ui.label(small(label.trim().to_string()));
+                announce(&ui.label(small(label.trim().to_string())));
             });
         });
     }
@@ -1258,6 +1264,7 @@ impl App {
         if let (Status::Err(m), true) = (&self.status, self.loaded) {
             messages(ui, m, |ui| {
                 let r = ui.add(egui::Label::new(text(m, Size::Small, egui::FontFamily::Proportional, th().error)).wrap());
+                announce(&r);
                 layout_log::note(ui, || "status.error".into(), &r);
             });
             ui.add_space(8.0);
@@ -1279,11 +1286,11 @@ impl App {
                 Status::Err(_) => {}
                 Status::Ok(m) if !dirty => {
                     pixel(ui, 8.0, th().accent);
-                    ui.label(small(m));
+                    announce(&ui.label(small(m)));
                 }
                 _ if dirty => {
                     pixel(ui, 8.0, th().soft);
-                    ui.label(small("Unsaved changes"));
+                    announce(&ui.label(small("Unsaved changes")));
                 }
                 _ => {}
             }
@@ -1327,6 +1334,7 @@ impl App {
 fn sidebar_item(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
     let (cell, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    tab_state(&resp, label, active);
     let rect = cell.shrink2(egui::vec2(12.0, 0.0));
     let t = th();
     let p = ui.painter();
@@ -1872,6 +1880,21 @@ mod tests {
         app.set_loaded(s);
         settle(&mut app);
         (dir, app)
+    }
+
+    #[test]
+    fn every_page_has_a_named_tab_with_its_selection_state() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let output = ctx.run_ui(Default::default(), |ui| {
+            tab_list(ui);
+            for page in Page::ALL {
+                sidebar_item(ui, page.label(), page == Page::Audio);
+            }
+        });
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let tabs: Vec<_> = tree.nodes.iter().filter(|(_, n)| n.role() == egui::Role::Tab).map(|(_, n)| (n.label(), n.is_selected())).collect();
+        assert_eq!(tabs, Page::ALL.map(|page| (Some(page.label()), Some(page == Page::Audio))));
     }
 
     /// The way out stands at the end of a message, so the line at the bottom shows all of it, also in the smallest window, and the buttons
