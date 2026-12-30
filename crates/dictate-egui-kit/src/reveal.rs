@@ -47,6 +47,15 @@ pub fn refused_at(ui: &Ui, rect: Rect) {
     });
 }
 
+/// Keep the first editable control next to the rectangle marked by the error scope.
+pub(crate) fn refused_control(response: &egui::Response) {
+    if response.enabled() {
+        response.ctx.data_mut(|d| {
+            d.get_temp_mut_or_insert_with(mark(), || Some(response.id));
+        });
+    }
+}
+
 /// The same for a whole field, from its `label` to the `message` below it.
 pub fn refused_field(ui: &Ui, label: Rect, message: Rect) {
     let field = label.union(message);
@@ -86,6 +95,12 @@ impl Reveal {
     /// must not cover what was in view, and nothing else moves the page.
     pub fn show(&mut self, ui: &Ui, bar: f32) {
         let error = ui.data_mut(|d| d.remove_temp::<Option<Rect>>(mark()).flatten());
+        let control = ui.data_mut(|d| d.remove_temp::<Option<Id>>(mark()).flatten());
+        if self.refused {
+            if let Some(id) = control.filter(|&id| on_page(ui, id).is_some_and(|r| error.is_some_and(|e| e.contains(r.center())))) {
+                ui.memory_mut(|m| m.request_focus(id));
+            }
+        }
         let focus = ui.memory(|m| m.focused());
         let grown = bar > std::mem::replace(&mut self.bar, bar) + 0.5;
         let moved = std::mem::replace(&mut self.focus, focus) != focus;
@@ -242,11 +257,14 @@ mod tests {
         w.page.refused();
         w.settle();
         assert!(w.in_view(30) && !w.in_view(2));
-        // the message in the bar takes room from the page: the field stays in view, not the one with the focus
+        assert!(w.fields[30].has_focus(), "the next keystroke must reach the refused control");
+        // the message in the bar takes room from the page: the field stays in view
         w.bar = 200.0;
         w.settle();
         assert!(w.in_view(30));
         // from then on the user is free to go elsewhere
+        w.key(Key::Tab, false);
+        assert!(w.fields[31].has_focus());
         w.fields[5].request_focus();
         w.settle();
         assert!(w.in_view(5) && !w.in_view(30));

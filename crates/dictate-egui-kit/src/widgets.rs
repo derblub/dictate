@@ -115,6 +115,9 @@ fn field_controls() -> egui::Id {
 }
 
 fn field_control(response: &Response, error: bool) {
+    if error {
+        crate::reveal::refused_control(response);
+    }
     if response.ctx.has_accesskit_node(response.id) {
         response.ctx.data_mut(|d| {
             if let Some(ids) = d.get_temp_mut_or_default::<Option<Vec<(egui::Id, bool)>>>(field_controls()) {
