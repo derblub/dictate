@@ -552,6 +552,15 @@ mod tests {
         }
     }
 
+    #[test]
+    fn optional_light_palette_keeps_text_legible_on_mixed_backgrounds() {
+        let light = theme(include_str!("../../../tests/gui/fixtures/palette-light-contrast.json"));
+        assert!(!light.dark);
+        for (what, fg, bg) in light.text_pairs() {
+            assert!(contrast(fg, bg) >= 4.5, "{what}");
+        }
+    }
+
     /// A button that is switched off steps back, but its label can be read, in both themes; and it is no enabled one.
     #[test]
     fn a_disabled_button_can_be_read() {
