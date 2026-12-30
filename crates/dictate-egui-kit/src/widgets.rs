@@ -898,7 +898,7 @@ mod tests {
     }
 
     #[test]
-    fn escape_from_a_combo_returns_focus_to_the_field() {
+    fn escape_and_keyboard_selection_return_focus_to_the_combo() {
         use egui::{Event, Key, Role};
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
@@ -914,6 +914,8 @@ mod tests {
             let tree = out.platform_output.accesskit_update.unwrap();
             let (id, node) = tree.nodes.iter().find(|(_, n)| n.role() == Role::ComboBox).unwrap();
             let after = tree.nodes.iter().find(|(_, n)| n.label() == Some("After")).unwrap().0;
+            let expected = if value == "de" { "Selected: German." } else { "Selected: English." };
+            assert_eq!(node.description(), Some(expected));
             (tree.focus == *id, tree.focus == after, node.is_expanded())
         };
         frame(None);
@@ -924,9 +926,17 @@ mod tests {
         assert_eq!(frame(None).2, Some(true));
         frame(Some(Key::Escape));
         assert_eq!(frame(None), (true, false, Some(false)));
+        frame(Some(Key::Space));
+        frame(None);
+        frame(Some(Key::Tab));
+        frame(None);
+        frame(Some(Key::Tab));
+        frame(None);
+        frame(Some(Key::Space));
+        assert_eq!(frame(None), (true, false, Some(false)));
         frame(Some(Key::Tab));
         assert!(frame(None).1);
-        assert_eq!(value, "de");
+        assert_eq!(value, "en");
     }
 
     #[test]
