@@ -21,19 +21,35 @@ private_bridge() {
 }
 nested_wait 5 private_bridge || { echo "FAIL  no private AT-SPI bus"; exit 1; }
 gui_start -- "$1" --page general || exit 1
-python3 - <<'PY' || exit 1
+check_page() {
+    python3 - "$1" "$2" <<'PY' || exit 1
+import sys
 import gi
 gi.require_version("Atspi", "2.0")
 from gi.repository import Atspi
 
-def has_field(node):
-    if node.get_name() == "Spoken language":
-        return True
-    return any(has_field(node.get_child_at_index(i)) for i in range(node.get_child_count()))
+def walk(node):
+    yield node
+    for i in range(node.get_child_count()):
+        child = node.get_child_at_index(i)
+        if child is not None:
+            yield from walk(child)
 
-if not has_field(Atspi.get_desktop(0)):
-    raise SystemExit("FAIL  settings page missing from the AT-SPI tree")
-print("PASS  settings page reaches AT-SPI")
+page, field = sys.argv[1:]
+nodes = list(walk(Atspi.get_desktop(0)))
+tabs = [n for n in nodes if n.get_role() == Atspi.Role.PAGE_TAB]
+selected = [n for n in tabs if n.get_state_set().contains(Atspi.StateType.SELECTED)]
+if len(tabs) != 12 or len(selected) != 1 or selected[0].get_name() != page:
+    raise SystemExit("FAIL  page selection in AT-SPI")
+if not any(n.get_role() == Atspi.Role.COMBO_BOX and n.get_name() == field for n in nodes):
+    raise SystemExit("FAIL  missing named setting in AT-SPI")
+print("PASS  named setting and selected tab on", page)
 PY
+}
+check_page General "Spoken language"
+gkey tab
+gkey tab
+gkey space
+check_page Audio Microphone
 gui_stop
 exit "$fail"
