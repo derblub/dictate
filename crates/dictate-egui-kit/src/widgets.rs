@@ -289,6 +289,16 @@ pub fn number<N: Numeric, L: Numeric>(ui: &mut Ui, val: &mut N, (min, max): (L, 
     })
 }
 
+/// Escape clears egui's focus before the menu closes. Return to the opener so the next Tab continues in the form.
+pub fn combo_state(menu: &egui::InnerResponse<Option<()>>, picked: bool) {
+    let r = &menu.response;
+    if menu.inner.is_some() && (picked || r.ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
+        r.request_focus();
+    }
+    let open = egui::ComboBox::is_open(&r.ctx, r.id);
+    r.ctx.accesskit_node_builder(r.id, |node| node.set_expanded(open));
+}
+
 /// Dropdown mit Auswahl aus `(wert, anzeige)`.
 pub fn combo(ui: &mut Ui, id: &str, val: &mut String, options: &[(String, String)], width: f32, error: bool) -> bool {
     let mut current = options.iter().find(|(v, _)| v == val).map(|(_, l)| l.clone()).unwrap_or_else(|| val.clone());
@@ -298,19 +308,18 @@ pub fn combo(ui: &mut Ui, id: &str, val: &mut String, options: &[(String, String
     let mut changed = false;
     editor(ui, error, |ui| {
         ui.spacing_mut().button_padding = vec2(16.0, 10.0);
-        egui::ComboBox::from_id_salt(id)
-            .width(width)
-            .selected_text(body(current))
-            .show_ui(ui, |ui| {
-                ui.spacing_mut().button_padding = vec2(12.0, 6.0);
-                for (v, l) in options {
-                    if ui.selectable_label(val == v, body(l.clone())).clicked() {
-                        *val = v.clone();
-                        changed = true;
-                    }
+        let menu = egui::ComboBox::from_id_salt(id).width(width).selected_text(body(current)).show_ui(ui, |ui| {
+            ui.spacing_mut().button_padding = vec2(12.0, 6.0);
+            for (v, l) in options {
+                if ui.selectable_label(val == v, body(l.clone())).clicked() {
+                    *val = v.clone();
+                    changed = true;
+                    ui.close();
                 }
-            })
-            .response
+            }
+        });
+        combo_state(&menu, changed);
+        menu.response
     });
     changed
 }
@@ -851,6 +860,38 @@ mod tests {
         assert_eq!(node.label(), Some("Download example"));
         assert_eq!((node.min_numeric_value(), node.numeric_value(), node.max_numeric_value()), (Some(0.0), Some(43.0), Some(100.0)));
         assert_eq!(node.live(), None);
+    }
+
+    #[test]
+    fn escape_from_a_combo_returns_focus_to_the_field() {
+        use egui::{Event, Key, Role};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut value = "de".to_string();
+        let mut frame = |key: Option<Key>| {
+            let events =
+                key.into_iter().map(|key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }).collect();
+            let out = ctx.run_ui(egui::RawInput { events, focused: true, ..Default::default() }, |ui| {
+                let _ = ui.button("Before");
+                combo(ui, "language", &mut value, &[("de".into(), "German".into()), ("en".into(), "English".into())], 300.0, false);
+                let _ = ui.button("After");
+            });
+            let tree = out.platform_output.accesskit_update.unwrap();
+            let (id, node) = tree.nodes.iter().find(|(_, n)| n.role() == Role::ComboBox).unwrap();
+            let after = tree.nodes.iter().find(|(_, n)| n.label() == Some("After")).unwrap().0;
+            (tree.focus == *id, tree.focus == after, node.is_expanded())
+        };
+        frame(None);
+        frame(Some(Key::Tab));
+        frame(Some(Key::Tab));
+        assert_eq!(frame(None), (true, false, Some(false)));
+        frame(Some(Key::Space));
+        assert_eq!(frame(None).2, Some(true));
+        frame(Some(Key::Escape));
+        assert_eq!(frame(None), (true, false, Some(false)));
+        frame(Some(Key::Tab));
+        assert!(frame(None).1);
+        assert_eq!(value, "de");
     }
 
     #[test]

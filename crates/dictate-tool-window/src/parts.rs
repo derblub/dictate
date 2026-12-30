@@ -146,6 +146,7 @@ fn model_list(ui: &mut Ui, id: &str, list: &Models, ask: &mut bool) -> Option<St
                         for name in names {
                             if ui.selectable_label(false, body(name)).clicked() {
                                 pick = Some(name.clone());
+                                ui.close();
                             }
                         }
                     }
@@ -153,6 +154,7 @@ fn model_list(ui: &mut Ui, id: &str, list: &Models, ask: &mut bool) -> Option<St
             })
         })
         .inner;
+    combo_state(&r, pick.is_some());
     note(ui, &format!("{id}.list"), &r.response);
     // the content is drawn only while the list is open
     let open = r.inner.is_some();

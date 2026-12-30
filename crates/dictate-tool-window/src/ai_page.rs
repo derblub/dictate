@@ -62,6 +62,7 @@ fn server(s: &mut State, ui: &mut Ui, ask: &mut Requests) {
         at(ui, "ai.preset", |ui| {
             ui.spacing_mut().button_padding = egui::vec2(16.0, 10.0);
             let name = ai_preset(&s.form.preset).map_or("Custom", |p| p.name);
+            let mut selected_custom = false;
             let r = egui::ComboBox::from_id_salt("preset").width(280.0).selected_text(body(name)).show_ui(ui, |ui| {
                 ui.spacing_mut().button_padding = egui::vec2(12.0, 6.0);
                 for (heading, cloud) in [("Local", false), ("Cloud", true)] {
@@ -71,14 +72,20 @@ fn server(s: &mut State, ui: &mut Ui, ask: &mut Requests) {
                         layout_log::note(ui, || format!("ai.preset.{}", p.id), &r);
                         if r.clicked() {
                             chosen = Some(p.id);
+                            ui.close();
                         }
                     }
                 }
                 ui.separator();
-                if ui.selectable_label(custom, body("Custom")).clicked() && !custom {
-                    chosen = Some("custom");
+                if ui.selectable_label(custom, body("Custom")).clicked() {
+                    selected_custom = true;
+                    if !custom {
+                        chosen = Some("custom");
+                    }
+                    ui.close();
                 }
             });
+            combo_state(&r, selected_custom || chosen.is_some());
             note(ui, "ai.preset", &r.response);
         });
     });
