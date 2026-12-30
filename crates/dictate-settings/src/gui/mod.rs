@@ -1221,7 +1221,14 @@ impl App {
         ui.spacing_mut().item_spacing.y = 2.0;
         let mut go = None;
         // in a low window the pages scroll, and the line with the state of the daemon keeps its place below them
-        let height = (ui.available_height() - 36.0).max(40.0);
+        let (c, label) = if self.online {
+            (th().accent, format!("{} {}", "Daemon running", if self.daemon_state.is_empty() { String::new() } else { format!("({})", self.daemon_state) }))
+        } else {
+            (th().soft, "Daemon stopped".to_string())
+        };
+        let label = label.trim().to_owned();
+        let status = ui.painter().layout(label.clone(), egui::FontId::proportional(Size::Small.px()), th().soft, ui.available_width() - 48.0);
+        let height = (ui.available_height() - (status.size().y + 6.0).max(36.0)).max(40.0);
         egui::ScrollArea::vertical().id_salt("nav").max_height(height).auto_shrink([false, true]).show(ui, |ui| {
             tab_list(ui);
             for p in Page::ALL {
@@ -1242,19 +1249,13 @@ impl App {
             self.goto(p);
         }
         ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+            // The bottom-up layout needs the full height before it places the horizontal row.
+            ui.spacing_mut().interact_size.y = status.size().y.max(ui.spacing().interact_size.y);
             ui.horizontal(|ui| {
                 ui.add_space(24.0);
-                let (c, label) = if self.online {
-                    (
-                        th().accent,
-                        format!("{} {}", "Daemon running", if self.daemon_state.is_empty() { String::new() } else { format!("({})", self.daemon_state) }),
-                    )
-                } else {
-                    (th().soft, "Daemon stopped".to_string())
-                };
                 ui.add_space(0.0);
                 pixel(ui, 8.0, c);
-                announce(&ui.label(small(label.trim().to_string())));
+                announce(&ui.add(egui::Label::new(small(label)).wrap()));
             });
         });
     }
@@ -1332,7 +1333,10 @@ impl App {
 /// Seitenleisten-Eintrag wie `.dp-row` im Panel von `dictate-ui`: Zeile 40 px, 12 px eingerückt, Ecken 8; aktiv und
 /// beim Hover Akzent 16 % darunter und Text statt Nebentext, aktiv dazu ein 7-px-Akzentpixel vor dem Text.
 fn sidebar_item(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
-    let (cell, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::click());
+    // Keep the text between the marker and the right inset, including at double font size.
+    let width = ui.available_width();
+    let title = ui.painter().layout(label.to_owned(), egui::FontId::proportional(Size::Body.px()), th().soft, (width - 55.0).max(1.0));
+    let (cell, resp) = ui.allocate_exact_size(egui::vec2(width, (title.size().y + 4.0).max(40.0)), egui::Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     tab_state(&resp, label, active);
     let rect = cell.shrink2(egui::vec2(12.0, 0.0));
@@ -1348,7 +1352,7 @@ fn sidebar_item(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response 
         p.rect_filled(px, egui::CornerRadius::same(1), t.accent);
     }
     let color = if hot { t.text } else { t.soft };
-    p.text(egui::pos2(x + 19.0, rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::new(Size::Body.px(), egui::FontFamily::Proportional), color);
+    p.galley_with_override_text_color(egui::pos2(x + 19.0, rect.center().y - title.size().y / 2.0), title, color);
     if resp.has_focus() {
         p.rect_stroke(rect, CONTROL, egui::Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
     }
@@ -1880,6 +1884,29 @@ mod tests {
         app.set_loaded(s);
         settle(&mut app);
         (dir, app)
+    }
+
+    #[test]
+    fn sidebar_reserves_space_for_wrapped_titles_and_status() {
+        let (_dir, mut app) = small_window(Page::Commands);
+        app.online = true;
+        app.daemon_state = "waiting for the next command ".repeat(2);
+        let shapes = settle(&mut app);
+        let status = shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("Daemon running") => Some(t),
+                _ => None,
+            })
+            .expect("daemon status");
+        assert!(status.galley.rows.len() > 1);
+        let bounds = status.visual_bounding_rect();
+        assert!(bounds.right() <= 240.0 && bounds.bottom() <= 540.0, "{bounds:?}");
+        let _ = app.ctx.run_ui(Default::default(), |ui| {
+            ui.set_width(240.0);
+            let item = sidebar_item(ui, &"Voice commands ".repeat(5), true);
+            assert!(item.rect.height() > 40.0);
+        });
     }
 
     #[test]
