@@ -14,7 +14,7 @@ updates:
     groups:
       cargo:
         patterns: ["*"]
-    # Pinned on purpose: niri-ipc matches the niri version, the Wayland crates the versions tested in the spikes.
+    # Test niri-ipc updates against both 26.12 and 26.04. Keep Wayland at the versions tested in the spikes.
     ignore:
       - dependency-name: niri-ipc
       - dependency-name: wayland-client

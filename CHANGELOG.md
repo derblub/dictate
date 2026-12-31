@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Support for niri 26.12. You can update dictate while a niri 26.04 session is still running.
 - Settings › Model now lets you opt into automatic Parakeet fp32 downloads (2.3 GiB). The default is off,
   including for existing installations. You can still download fp32 manually and use installed models.
 - The command palette finds Settings › Tools by its name and by Text actions, Command palette and Diagnosis.
@@ -38,6 +39,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- On niri 26.12, XWayland windows that read typed text late now receive the intended punctuation.
 - Local dictation remains available when `ai.toml` cannot be read or contains invalid settings. Repair the file and reload to resume rewriting.
 - "Clear history" and "Delete" tell when they fail, and the list stays. Dictation confirms the deletion only when the file is really gone, and
   says so if `history.jsonl` is a symbolic link. Neither the link nor the file behind it is touched then, also not by "Delete" and when old entries

@@ -1,0 +1,9 @@
+{"Ok":{"Outputs":{"winit":{"name":"winit","make":"Smithay","model":"Winit","serial":null,"physical_size":null,"modes":[{"width":5120,"height":2160,"refresh_rate":60000,"is_preferred":true}],"current_mode":0,"is_custom_mode":true,"vrr_supported":false,"vrr_enabled":false,"logical":{"x":0,"y":0,"width":3150,"height":1329,"scale":1.625,"transform":"Flipped180"},"max_bpc":null}}}}
+{"Ok":{"FocusedWindow":{"id":2,"title":null,"app_id":"test-window","pid":42,"workspace_id":1,"is_focused":true,"is_floating":false,"is_urgent":false,"layout":{"pos_in_scrolling_layout":[1,1],"tile_size":[1556.923076923077,1304.0],"window_size":[1557,1304],"tile_pos_in_workspace_view":[796.9230769230769,12.307692307692308],"window_offset_in_tile":[0.0,0.0]},"focus_timestamp":{"secs":1,"nanos":0}}}}
+{"WorkspacesChanged":{"workspaces":[{"id":2,"idx":2,"name":null,"output":"winit","is_urgent":false,"is_active":false,"is_focused":false,"active_window_id":null},{"id":1,"idx":1,"name":null,"output":"winit","is_urgent":false,"is_active":true,"is_focused":true,"active_window_id":2}]}}
+{"WindowsChanged":{"windows":[{"id":2,"title":null,"app_id":"test-window","pid":42,"workspace_id":1,"is_focused":true,"is_floating":false,"is_urgent":false,"layout":{"pos_in_scrolling_layout":[1,1],"tile_size":[1556.923076923077,1304.0],"window_size":[1557,1304],"tile_pos_in_workspace_view":[796.9230769230769,12.307692307692308],"window_offset_in_tile":[0.0,0.0]},"focus_timestamp":{"secs":1,"nanos":0}}]}}
+{"KeyboardLayoutsChanged":{"keyboard_layouts":{"names":["English (US)"],"current_idx":0}}}
+{"OverviewOpenedOrClosed":{"is_open":false}}
+{"ConfigLoaded":{"failed":false}}
+{"CastsChanged":{"casts":[]}}
+{"TouchpadToggled":{"on":true}}

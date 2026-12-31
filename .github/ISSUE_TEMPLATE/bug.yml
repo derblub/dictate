@@ -35,6 +35,6 @@ body:
     attributes:
       label: System
       description: Distribution, niri version, GPU and driver, CUDA version.
-      placeholder: Arch Linux, niri 26.04, RTX 3060 with driver 580, CUDA 13.5
+      placeholder: Fedora, niri 26.12, integrated graphics, no CUDA
     validations:
       required: true

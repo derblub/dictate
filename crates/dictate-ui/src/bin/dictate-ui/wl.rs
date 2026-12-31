@@ -368,7 +368,11 @@ pub struct Wl {
     queue: EventQueue<St>,
     pub qh: QueueHandle<St>,
     seat: WlSeat,
-    vk_mgr: Option<ZwpVirtualKeyboardManagerV1>,
+    // On niri 26.12 destroying the active device immediately restores the seat keymap.
+    // Keep it for this connection so delayed XWayland readers still see the typed keymap.
+    // Physical input switches back to the configured keymap in niri itself.
+    vk: Option<ZwpVirtualKeyboardV1>,
+    vk_start: Instant,
     im_mgr: Option<ZwpInputMethodManagerV2>,
     pub dc_mgr: Option<ExtDataControlManagerV1>,
     pub device: Option<ExtDataControlDeviceV1>,
@@ -384,11 +388,12 @@ impl Wl {
         let (globals, queue) = registry_queue_init::<St>(&conn).map_err(|e| format!("wayland registry: {e}"))?;
         let qh = queue.handle();
         let seat: WlSeat = globals.bind(&qh, 1..=7, ()).map_err(|e| format!("wl_seat: {e}"))?;
-        let vk_mgr = globals.bind(&qh, 1..=1, ()).map_err(|e| warn!("no virtual keyboard: {e}")).ok();
+        let vk_mgr: Option<ZwpVirtualKeyboardManagerV1> = globals.bind(&qh, 1..=1, ()).map_err(|e| warn!("no virtual keyboard: {e}")).ok();
+        let vk = vk_mgr.map(|mgr| mgr.create_virtual_keyboard(&seat, &qh, ()));
         let im_mgr = globals.bind(&qh, 1..=1, ()).map_err(|e| warn!("no input method: {e}")).ok();
         let dc_mgr: Option<ExtDataControlManagerV1> = globals.bind(&qh, 1..=1, ()).map_err(|e| warn!("no data control: {e}")).ok();
         let device = dc_mgr.as_ref().map(|m| m.get_data_device(&seat, &qh, ()));
-        let mut wl = Wl { conn, queue, qh, seat, vk_mgr, im_mgr, dc_mgr, device, st: St::default(), im: None, im_created: None };
+        let mut wl = Wl { conn, queue, qh, seat, vk, vk_start: Instant::now(), im_mgr, dc_mgr, device, st: St::default(), im: None, im_created: None };
         wl.roundtrip()?;
         Ok(wl)
     }
@@ -540,11 +545,10 @@ impl Wl {
     // --- Virtuelle Tastatur (T2) -------------------------------------------------------------------------------
 
     pub fn vkbd(&self) -> Result<Vkbd, String> {
-        let mgr = self.vk_mgr.as_ref().ok_or("the compositor offers no virtual keyboard")?;
         Ok(Vkbd {
-            vk: Some(mgr.create_virtual_keyboard(&self.seat, &self.qh, ())),
+            vk: self.vk.clone().ok_or("the compositor offers no virtual keyboard")?,
             conn: self.conn.clone(),
-            start: Instant::now(),
+            start: self.vk_start,
             pressed: BTreeSet::new(),
             unflushed: BTreeSet::new(),
             mods: 0,
@@ -553,11 +557,19 @@ impl Wl {
     }
 }
 
-/// Die eigene virtuelle Tastatur einer Ausgabe. Hält zwischen zwei `flush` nie eine Taste ([`Stroke`]); beim
-/// Verwerfen (auch bei einem Fehler mitten im Auftrag) lässt sie alles los, bevor sie zerstört wird (S2: niri lässt
-/// beim Zerstören nicht los).
+impl Drop for Wl {
+    fn drop(&mut self) {
+        if let Some(vk) = self.vk.take() {
+            vk.destroy();
+            let _ = self.conn.flush();
+        }
+    }
+}
+
+/// Per-output state on the connection's keyboard. Always release keys on drop, even on failure,
+/// and start every output with a fresh map upload for clients that connected in the meantime.
 pub struct Vkbd {
-    vk: Option<ZwpVirtualKeyboardV1>,
+    vk: ZwpVirtualKeyboardV1,
     conn: Connection,
     start: Instant,
     pressed: BTreeSet<u32>,
@@ -575,7 +587,8 @@ impl Vkbd {
     }
 
     fn time(&self) -> u32 {
-        u32::try_from(self.start.elapsed().as_millis()).unwrap_or(u32::MAX)
+        // Wayland millisecond timestamps wrap after about 50 days.
+        self.start.elapsed().as_millis() as u32
     }
 
     /// Belegung hochladen (über ein memfd: der Inhalt verrät die Zeichen des Textes, darum keine Datei)
@@ -583,12 +596,11 @@ impl Vkbd {
         if self.map.as_ref() == Some(map) {
             return Ok(());
         }
-        let vk = self.vk.as_ref().ok_or("virtual keyboard gone")?;
         let upload = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
         let mut text = map.to_xkb(upload).into_bytes();
         text.push(0);
         let fd = memfd(&text)?;
-        vk.keymap(1, fd.as_fd(), text.len() as u32);
+        self.vk.keymap(1, fd.as_fd(), text.len() as u32);
         self.map = Some(map.clone());
         Ok(())
     }
@@ -598,17 +610,15 @@ impl Vkbd {
     }
 
     /// Einen Anschlag senden (noch nicht `flush`)
-    pub fn stroke(&mut self, s: &Stroke) -> Result<(), String> {
+    pub fn stroke(&mut self, s: &Stroke) {
         for e in &s.0 {
-            self.event(*e)?;
+            self.event(*e);
         }
-        Ok(())
     }
 
-    fn event(&mut self, e: Ev) -> Result<(), String> {
+    fn event(&mut self, e: Ev) {
         let t = self.time();
-        let vk = self.vk.as_ref().ok_or("virtual keyboard gone")?;
-        vk.key(t, e.code, u32::from(e.down));
+        self.vk.key(t, e.code, u32::from(e.down));
         self.unflushed.insert(e.code);
         if e.down {
             self.pressed.insert(e.code);
@@ -617,25 +627,23 @@ impl Vkbd {
         }
         if let Some(m) = e.mods {
             self.mods = m;
-            vk.modifiers(m, 0, 0, 0);
+            self.vk.modifiers(m, 0, 0, 0);
         }
-        Ok(())
     }
 
     /// Alles Gedrückte loslassen und die Modifikatoren zurücksetzen (noch nicht `flush`); dazu jede Taste, deren
     /// Loslassen noch ungesendet sein könnte (ein überzähliges Loslassen ist harmlos, ein fehlendes nicht)
     pub fn release_all(&mut self) {
-        let Some(vk) = self.vk.as_ref() else { return };
         let t = self.time();
         let unsure = !self.unflushed.is_empty();
         let mut codes = std::mem::take(&mut self.pressed);
         codes.append(&mut self.unflushed);
         for code in codes {
-            vk.key(t, code, 0);
+            self.vk.key(t, code, 0);
         }
         if self.mods != 0 || unsure {
             self.mods = 0;
-            vk.modifiers(0, 0, 0, 0);
+            self.vk.modifiers(0, 0, 0, 0);
         }
     }
 }
@@ -643,9 +651,6 @@ impl Vkbd {
 impl Drop for Vkbd {
     fn drop(&mut self) {
         self.release_all();
-        if let Some(vk) = self.vk.take() {
-            vk.destroy();
-        }
         // Senden, auch wenn der Socket voll ist (ohne Loslassen wiederholte das Zielprogramm die Taste)
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
